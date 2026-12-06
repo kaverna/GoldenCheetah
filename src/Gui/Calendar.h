@@ -31,6 +31,8 @@
 #include <QStringList>
 #include <QTimer>
 #include <QApplication>
+#include <QPlainTextEdit>
+#include <QHideEvent>
 
 #include "CalendarItemDelegates.h"
 #include "CalendarData.h"
@@ -38,6 +40,9 @@
 #include "Measures.h"
 #include "CalendarSync.h"
 
+#include <QSet>
+
+class DailyNotes;
 
 struct DateRangeDesc {
     bool isSeason = false;
@@ -54,6 +59,7 @@ public:
     QDate lastVisibleDay() const;
     void limitDateRange(const DateRange &dr);
     void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries);
+    void setDatesWithDailyNotes(const QSet<QDate> &dates);
 
 protected:
     void paintCell(QPainter *painter, const QRect &rect, QDate date) const override;
@@ -61,6 +67,7 @@ protected:
 private:
     QHash<QDate, QList<CalendarEntry>> activityEntries;
     QHash<QDate, QList<CalendarEntry>> headlineEntries;
+    QSet<QDate> datesWithDailyNotes;
 
     void drawEntries(QPainter *painter, const QList<CalendarEntry> &entries, QPolygon polygon, int maxEntries, int shiftX) const;
 };
@@ -127,7 +134,7 @@ public:
     QDate lastVisibleDay(const QDate &date) const;
     QDate selectedDate() const;
     bool isInDateRange(const QDate &date) const;
-    void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries);
+    void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, const QSet<QDate> &datesWithDailyNotes);
     void limitDateRange(const DateRange &dr, const DateRangeDesc &drDesc);
     void setFirstDayOfWeek(Qt::DayOfWeek firstDayOfWeek);
     void setStartHour(int hour);
@@ -192,7 +199,7 @@ public:
     bool selectDay(const QDate &day);
     bool setMonth(const QDate &dateInMonth, bool allowKeepMonth = false);
     bool isInDateRange(const QDate &date) const;
-    void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries);
+    void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, const QSet<QDate> &datesWithDailyNotes);
     QDate firstOfCurrentMonth() const;
     QDate firstVisibleDay() const;
     QDate lastVisibleDay() const;
@@ -260,15 +267,16 @@ class CalendarDayView : public QWidget {
     Q_OBJECT
 
 public:
-    explicit CalendarDayView(const QDate &date, Measures * const athleteMeasures = nullptr, CloudCalendarLister const * const cloudCalendarLister = nullptr, QWidget *parent = nullptr);
+    explicit CalendarDayView(const QDate &date, Measures * const athleteMeasures = nullptr, CloudCalendarLister const * const cloudCalendarLister = nullptr, DailyNotes *dailyNotes = nullptr, QWidget *parent = nullptr);
 
     bool setDay(const QDate &date);
+    void saveDailyNoteIfDirty();
     void setFirstDayOfWeek(Qt::DayOfWeek firstDayOfWeek);
     void setMeasureTime(QTime time);
     void setStartHour(int hour);
     void setEndHour(int hour);
     void setSummaryVisible(bool visible);
-    void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries);
+    void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, const QSet<QDate> &datesWithDailyNotes);
     void limitDateRange(const DateRange &dr, const DateRangeDesc &drDesc);
     QDate firstVisibleDay() const;
     QDate lastVisibleDay() const;
@@ -278,6 +286,7 @@ public:
 signals:
     void entryMoved(CalendarEntry activity, QDate srcDay, QDate destDay, QTime destTime);
     void dayChanged(QDate date);
+    void dailyNoteSaved(QDate date);
 
     void showInTrainMode(CalendarEntry activity);
     void filterSimilar(CalendarEntry activity);
@@ -306,15 +315,28 @@ signals:
     void syncToRemote(QString cloudServiceName, CalendarEntry entry);
     void syncToRemote(QString cloudServiceName);
 
+protected:
+    void hideEvent(QHideEvent *event) override;
+
 private:
     Measures * const athleteMeasures;
+    DailyNotes * const dailyNotes;
     CalendarOverview *dayDateSelector;
     QTabWidget *measureTabs;
     CalendarDayTable *dayTable;
     QTime measureTime;
+    QWidget *dailyNotePage = nullptr;
+    QPlainTextEdit *dailyNoteEdit = nullptr;
+    QLabel *dailyNoteStatusLabel = nullptr;
+    QDate loadedNoteDate;
+    bool dailyNoteLoading = false;
+    bool dailyNoteDirty = false;
 
     bool measureDialog(const QDateTime &when, MeasuresGroup * const measuresGroup, bool update);
     void updateMeasures(const QDate &date);
+    void ensureDailyNoteTab();
+    void loadDailyNote(const QDate &date);
+    void updateDailyNoteStatus();
 };
 
 
@@ -329,7 +351,7 @@ public:
     void setStartHour(int hour);
     void setEndHour(int hour);
     void setSummaryVisible(bool visible);
-    void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries);
+    void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, const QSet<QDate> &datesWithDailyNotes);
     void limitDateRange(const DateRange &dr, const DateRangeDesc &drDesc);
     QDate firstVisibleDay() const;
     QDate firstVisibleDay(const QDate &date) const;
@@ -377,9 +399,10 @@ class Calendar : public QWidget {
     Q_OBJECT
 
 public:
-    explicit Calendar(const QDate &dateInMonth, Qt::DayOfWeek firstDayOfWeek = Qt::Monday, Measures * const athleteMeasures = nullptr, CloudCalendarLister const * const cloudCalendarLister = nullptr, QWidget *parent = nullptr);
+    explicit Calendar(const QDate &dateInMonth, Qt::DayOfWeek firstDayOfWeek = Qt::Monday, Measures * const athleteMeasures = nullptr, CloudCalendarLister const * const cloudCalendarLister = nullptr, DailyNotes *dailyNotes = nullptr, QWidget *parent = nullptr);
 
     void setDate(const QDate &dateInMonth, bool allowKeepMonth = false);
+    void savePendingEdits();
     void fillEntries(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, bool isFiltered);
     QDate firstOfCurrentMonth() const;
     QDate firstVisibleDay() const;
@@ -414,6 +437,7 @@ signals:
     void dayChanged(QDate date);
     void monthChanged(QDate month, QDate firstVisible, QDate lastVisible);
     void dateRangeActivated(QString name);
+    void dailyNotesChanged();
     void moveActivity(CalendarEntry activity, QDate srcDay, QDate destDay, QTime destTime);
 
     void showInTrainMode(CalendarEntry activity);
@@ -444,6 +468,7 @@ signals:
     void syncToRemote(QString cloudServiceName);
 
 private:
+    DailyNotes *dailyNotes = nullptr;
     QToolBar *toolbar;
     QAction *prevAction;
     QAction *nextAction;
@@ -460,6 +485,7 @@ private:
     QAction *filterSpacerAction;
     QLabel *filterLabel;
     QAction *filterLabelAction;
+    QAction *trainingPlanAction;
     QStackedWidget *viewStack;
     CalendarDayView *dayView;
     CalendarWeekView *weekView;
@@ -472,6 +498,7 @@ private:
 
 private slots:
     void populateDateMenu();
+    void editTrainingPlan();
 };
 
 #endif

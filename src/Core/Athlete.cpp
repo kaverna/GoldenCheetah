@@ -386,6 +386,7 @@ AthleteDirectoryStructure::AthleteDirectoryStructure(const QDir home){
     athlete_planned = "planned";
     athlete_snippets = "snippets";
     athlete_media = "media";
+    athlete_notes = "notes";
 
 }
 
@@ -414,6 +415,7 @@ AthleteDirectoryStructure::createAllSubdirs() {
     myhome.mkdir(athlete_planned);
     myhome.mkdir(athlete_snippets);
     myhome.mkdir(athlete_media);
+    myhome.mkdir(athlete_notes);
 
 }
 
@@ -435,7 +437,8 @@ AthleteDirectoryStructure::subDirsExist() {
             quarantine().exists()&&
             planned().exists() &&
             snippets().exists() &&
-            media().exists()
+            media().exists() &&
+            notes().exists()
             );
 }
 

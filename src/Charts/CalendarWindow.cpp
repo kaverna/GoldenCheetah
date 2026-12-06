@@ -291,11 +291,11 @@ LinkDialog::updateCandidates
 // CalendarWindow
 
 CalendarWindow::CalendarWindow(Context *context)
-: GcChartWindow(context), context(context)
+: GcChartWindow(context), context(context), dailyNotes(context->athlete->home)
 {
     mkControls();
 
-    calendar = new Calendar(QDate::currentDate(), static_cast<Qt::DayOfWeek>(getFirstDayOfWeek()), context->athlete->measures, this);
+    calendar = new Calendar(QDate::currentDate(), static_cast<Qt::DayOfWeek>(getFirstDayOfWeek()), context->athlete->measures, this, &dailyNotes, this);
 
     setMeasureTime(QTime(6, 30, 0));
     setStartHour(8);
@@ -484,6 +484,7 @@ CalendarWindow::CalendarWindow(Context *context)
             item->setStartTime(item->ride()->startTime());
         }
     });
+    connect(calendar, &Calendar::dailyNotesChanged, this, &CalendarWindow::updateActivities);
 
     QTimer::singleShot(0, this, [this]() {
         configChanged(CONFIG_APPEARANCE);
@@ -498,6 +499,16 @@ CalendarWindow::showEvent(QShowEvent*)
     // can conflict with the local calendar palette settings causing the appearance to be lost.
     // Therefore re-apply the palette upon showEvent to ensure correct calendar appearance.
     PaletteApplier::setPaletteRecursively(this, palette, true);
+}
+
+
+void
+CalendarWindow::hideEvent(QHideEvent *event)
+{
+    if (calendar != nullptr) {
+        calendar->savePendingEdits();
+    }
+    GcChartWindow::hideEvent(event);
 }
 
 

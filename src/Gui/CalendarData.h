@@ -94,6 +94,7 @@ enum class DayDimLevel {
 struct CalendarDay {
     QDate date;
     DayDimLevel isDimmed;
+    bool hasDailyNote = false;
     QList<CalendarEntry> entries = QList<CalendarEntry>();
     QList<CalendarEntry> headlineEntries = QList<CalendarEntry>();
 };

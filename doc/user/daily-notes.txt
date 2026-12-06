@@ -1,0 +1,40 @@
+Daily notes and training plan (Plan calendar)
+=============================================
+
+Golden Cheetah stores free-form markdown notes in each athlete folder under
+notes/. You can edit them in the Plan perspective calendar view, or change the
+files directly with any text editor.
+
+Locations
+---------
+
+  Daily note (one file per day):
+    <athlete-home>/notes/YYYY-MM-DD.md
+
+  Training plan (single long-lived document):
+    <athlete-home>/notes/plan.md
+
+Calendar UI
+-----------
+
+  Day view — left panel, "Daily note" tab: edit the note for the selected day.
+  Notes are saved automatically when you pick another day or close the view.
+  An "Unsaved changes" hint appears while you have edited text not yet saved.
+
+  Toolbar — "Training plan…": opens a dialog to edit notes/plan.md. Use Save
+  before Close to persist changes.
+
+  Week and Month views — a small highlighted dot on a day indicates a non-empty
+  daily note file for that date.
+
+Backups
+-------
+
+The notes/ folder is included in athlete backups like calendar/ and workouts/.
+
+Format
+------
+
+Files are plain UTF-8 markdown. New daily notes get a simple heading template;
+new training plans get section headings for goals, history, macrocycle,
+mesocycles, and recommendations. Edit the structure to suit your workflow.

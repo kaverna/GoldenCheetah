@@ -27,6 +27,9 @@
 #include <QToolBar>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QPushButton>
+#include <QPlainTextEdit>
+#include <QVBoxLayout>
 #include <QActionGroup>
 #include <QHash>
 #include <QDrag>
@@ -37,6 +40,7 @@
 #include "Settings.h"
 #include "Context.h"
 #include "CalendarSync.h"
+#include "DailyNotes.h"
 
 
 //////////////////////////////////////////////////////////////////////////////
@@ -90,6 +94,16 @@ CalendarOverview::fillEntries
 {
     this->activityEntries = activityEntries;
     this->headlineEntries = headlineEntries;
+    update();
+}
+
+
+void
+CalendarOverview::setDatesWithDailyNotes
+(const QSet<QDate> &dates)
+{
+    datesWithDailyNotes = dates;
+    update();
 }
 
 
@@ -119,6 +133,14 @@ CalendarOverview::paintCell
              << QPoint(w, w / 1.4);
     triangle.translate(rect.x() + r, rect.y() + rect.height() - w);
     drawEntries(painter, activityEntries.value(date), triangle, maxEntries, w + r);
+
+    if (datesWithDailyNotes.contains(date)) {
+        int dotR = std::max(2, static_cast<int>(2 * dpiXFactor));
+        QColor dotColor = palette().color(QPalette::Highlight);
+        painter->setBrush(dotColor);
+        painter->setPen(Qt::NoPen);
+        painter->drawEllipse(QPoint(rect.right() - r - dotR, rect.y() + r + dotR), dotR, dotR);
+    }
 
     painter->restore();
 }
@@ -496,7 +518,7 @@ CalendarDayTable::isInDateRange
 
 void
 CalendarDayTable::fillEntries
-(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries)
+(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, const QSet<QDate> &datesWithDailyNotes)
 {
     int startHour = defaultStartHour;
     int endHour = defaultEndHour;
@@ -506,12 +528,14 @@ CalendarDayTable::fillEntries
         CalendarDay headlineDay = headlineItem->data(CalendarHeadlineDelegate::DayRole).value<CalendarDay>();
         headlineDay.entries.clear();
         headlineDay.headlineEntries = headlineEntries.value(headlineDay.date);
+        headlineDay.hasDailyNote = datesWithDailyNotes.contains(headlineDay.date);
         headlineItem->setData(CalendarHeadlineDelegate::DayRole, QVariant::fromValue(headlineDay));
 
         QTableWidgetItem *item = this->item(1, i + 1);
         CalendarDay day = item->data(CalendarDetailedDayDelegate::DayRole).value<CalendarDay>();
         day.entries = activityEntries.value(day.date);
         day.headlineEntries.clear();
+        day.hasDailyNote = datesWithDailyNotes.contains(day.date);
         item->setData(CalendarDetailedDayDelegate::DayRole, QVariant::fromValue(day));
 
         for (const CalendarEntry &entry : day.entries) {
@@ -1099,7 +1123,7 @@ CalendarMonthTable::isInDateRange
 
 void
 CalendarMonthTable::fillEntries
-(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries)
+(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, const QSet<QDate> &datesWithDailyNotes)
 {
     for (int i = 0; i < rowCount() * 7; ++i) {
         QDate date = startDate.addDays(i);
@@ -1117,6 +1141,7 @@ CalendarMonthTable::fillEntries
         } else {
             day.headlineEntries.clear();
         }
+        day.hasDailyNote = datesWithDailyNotes.contains(date);
         item->setData(CalendarCompactDayDelegate::DayRole, QVariant::fromValue(day));
     }
 
@@ -1556,8 +1581,8 @@ CalendarMonthTable::showContextMenu
 // CalendarDayView
 
 CalendarDayView::CalendarDayView
-(const QDate &dateInMonth, Measures * const athleteMeasures, CloudCalendarLister const * const cloudCalendarLister, QWidget *parent)
-: QWidget(parent), athleteMeasures(athleteMeasures)
+(const QDate &dateInMonth, Measures * const athleteMeasures, CloudCalendarLister const * const cloudCalendarLister, DailyNotes *dailyNotes, QWidget *parent)
+: QWidget(parent), athleteMeasures(athleteMeasures), dailyNotes(dailyNotes)
 {
     dayDateSelector = new CalendarOverview();
     dayDateSelector->setFixedHeight(std::max(static_cast<int>(280 * dpiYFactor), dayDateSelector->sizeHint().height()));
@@ -1614,6 +1639,90 @@ CalendarDayView::CalendarDayView
     connect(dayTable, &CalendarDayTable::delEvent, this, &CalendarDayView::delEvent);
     connect(dayTable, QOverload<QString, CalendarEntry>::of(&CalendarDayTable::syncToRemote), this, QOverload<QString, CalendarEntry>::of(&CalendarDayView::syncToRemote));
     connect(dayTable, QOverload<QString>::of(&CalendarDayTable::syncToRemote), this, QOverload<QString>::of(&CalendarDayView::syncToRemote));
+
+    ensureDailyNoteTab();
+}
+
+
+void
+CalendarDayView::ensureDailyNoteTab
+()
+{
+    if (dailyNotePage != nullptr) {
+        return;
+    }
+    dailyNotePage = new QWidget();
+    QVBoxLayout *noteLayout = new QVBoxLayout(dailyNotePage);
+    dailyNoteEdit = new QPlainTextEdit();
+    dailyNoteEdit->setPlaceholderText(tr("Life context and nutrition notes for this day…"));
+    dailyNoteEdit->setTabChangesFocus(true);
+    noteLayout->addWidget(dailyNoteEdit, 1);
+    dailyNoteStatusLabel = new QLabel();
+    dailyNoteStatusLabel->setAlignment(Qt::AlignRight);
+    noteLayout->addWidget(dailyNoteStatusLabel);
+    measureTabs->addTab(dailyNotePage, tr("Daily note"));
+    connect(dailyNoteEdit, &QPlainTextEdit::textChanged, this, [this]() {
+        if (dailyNoteLoading) {
+            return;
+        }
+        dailyNoteDirty = true;
+        updateDailyNoteStatus();
+    });
+}
+
+
+void
+CalendarDayView::updateDailyNoteStatus
+()
+{
+    if (dailyNoteStatusLabel == nullptr) {
+        return;
+    }
+    if (dailyNoteDirty) {
+        dailyNoteStatusLabel->setText(tr("Unsaved changes"));
+    } else {
+        dailyNoteStatusLabel->clear();
+    }
+}
+
+
+void
+CalendarDayView::loadDailyNote
+(const QDate &date)
+{
+    if (dailyNoteEdit == nullptr || dailyNotes == nullptr || ! date.isValid()) {
+        return;
+    }
+    dailyNoteLoading = true;
+    dailyNoteEdit->setPlainText(dailyNotes->loadDay(date));
+    dailyNoteLoading = false;
+    loadedNoteDate = date;
+    dailyNoteDirty = false;
+    updateDailyNoteStatus();
+}
+
+
+void
+CalendarDayView::saveDailyNoteIfDirty
+()
+{
+    if (dailyNoteEdit == nullptr || dailyNotes == nullptr || ! loadedNoteDate.isValid() || ! dailyNoteDirty) {
+        return;
+    }
+    if (dailyNotes->saveDay(loadedNoteDate, dailyNoteEdit->toPlainText())) {
+        dailyNoteDirty = false;
+        updateDailyNoteStatus();
+        emit dailyNoteSaved(loadedNoteDate);
+    }
+}
+
+
+void
+CalendarDayView::hideEvent
+(QHideEvent *event)
+{
+    saveDailyNoteIfDirty();
+    QWidget::hideEvent(event);
 }
 
 
@@ -1621,8 +1730,11 @@ bool
 CalendarDayView::setDay
 (const QDate &date)
 {
+    saveDailyNoteIfDirty();
     updateMeasures(date);
-    return dayTable->setDay(date);
+    bool ok = dayTable->setDay(date);
+    loadDailyNote(date);
+    return ok;
 }
 
 
@@ -1668,10 +1780,11 @@ CalendarDayView::setSummaryVisible
 
 void
 CalendarDayView::fillEntries
-(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries)
+(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, const QSet<QDate> &datesWithDailyNotes)
 {
     dayDateSelector->fillEntries(activityEntries, headlineEntries);
-    dayTable->fillEntries(activityEntries, summaries, headlineEntries);
+    dayDateSelector->setDatesWithDailyNotes(datesWithDailyNotes);
+    dayTable->fillEntries(activityEntries, summaries, headlineEntries, datesWithDailyNotes);
 }
 
 
@@ -1723,6 +1836,10 @@ CalendarDayView::updateMeasures
     int currentIndex = measureTabs->currentIndex();
     while (measureTabs->count() > 0) {
         QWidget *page = measureTabs->widget(0);
+        if (page == dailyNotePage) {
+            measureTabs->removeTab(0);
+            continue;
+        }
         measureTabs->removeTab(0);
         delete page;
     }
@@ -1804,6 +1921,11 @@ CalendarDayView::updateMeasures
         }
         measureWidget->setLayout(measureLayout);
         measureTabs->addTab(measureWidget, measuresGroup->getName());
+    }
+    ensureDailyNoteTab();
+    int noteTabIndex = measureTabs->indexOf(dailyNotePage);
+    if (noteTabIndex >= 0 && noteTabIndex <= currentIndex) {
+        ++currentIndex;
     }
     if (measureTabs->count() > currentIndex) {
         measureTabs->setCurrentIndex(currentIndex);
@@ -1983,9 +2105,9 @@ CalendarWeekView::setSummaryVisible
 
 void
 CalendarWeekView::fillEntries
-(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries)
+(const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, const QSet<QDate> &datesWithDailyNotes)
 {
-    weekTable->fillEntries(activityEntries, summaries, headlineEntries);
+    weekTable->fillEntries(activityEntries, summaries, headlineEntries, datesWithDailyNotes);
 }
 
 
@@ -2041,13 +2163,13 @@ CalendarWeekView::selectedDate
 // Calendar
 
 Calendar::Calendar
-(const QDate &dateInMonth, Qt::DayOfWeek firstDayOfWeek, Measures * const athleteMeasures, CloudCalendarLister const * const cloudCalendarLister, QWidget *parent)
-: QWidget(parent)
+(const QDate &dateInMonth, Qt::DayOfWeek firstDayOfWeek, Measures * const athleteMeasures, CloudCalendarLister const * const cloudCalendarLister, DailyNotes *dailyNotes, QWidget *parent)
+: QWidget(parent), dailyNotes(dailyNotes)
 {
     qRegisterMetaType<CalendarDay>("CalendarDay");
     qRegisterMetaType<CalendarSummary>("CalendarSummary");
 
-    dayView = new CalendarDayView(dateInMonth, athleteMeasures, cloudCalendarLister);
+    dayView = new CalendarDayView(dateInMonth, athleteMeasures, cloudCalendarLister, dailyNotes);
     weekView = new CalendarWeekView(dateInMonth, cloudCalendarLister);
     monthView = new CalendarMonthTable(dateInMonth, firstDayOfWeek, cloudCalendarLister);
 
@@ -2087,6 +2209,10 @@ Calendar::Calendar
     stretch->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar->addWidget(stretch);
 
+    trainingPlanAction = toolbar->addAction(tr("Training plan…"));
+    trainingPlanAction->setEnabled(dailyNotes != nullptr);
+    connect(trainingPlanAction, &QAction::triggered, this, &Calendar::editTrainingPlan);
+
     QActionGroup *viewGroup = new QActionGroup(toolbar);
     dayAction = toolbar->addAction(tr("Day"));
     dayAction->setCheckable(true);
@@ -2112,6 +2238,9 @@ Calendar::Calendar
             updateHeader();
             setNavButtonState();
         }
+    });
+    connect(dayView, &CalendarDayView::dailyNoteSaved, this, [this]() {
+        emit dailyNotesChanged();
     });
     connect(dayView, &CalendarDayView::entryMoved, this, &Calendar::moveActivity);
 
@@ -2262,15 +2391,59 @@ void
 Calendar::fillEntries
 (const QHash<QDate, QList<CalendarEntry>> &activityEntries, const QList<CalendarSummary> &summaries, const QHash<QDate, QList<CalendarEntry>> &headlineEntries, bool isFiltered)
 {
+    QSet<QDate> datesWithDailyNotes;
+    if (dailyNotes != nullptr) {
+        QDate d = firstVisibleDay();
+        const QDate last = lastVisibleDay();
+        while (d.isValid() && d <= last) {
+            if (dailyNotes->dayHasContent(d)) {
+                datesWithDailyNotes.insert(d);
+            }
+            d = d.addDays(1);
+        }
+    }
     if (currentView() == CalendarView::Day) {
-        dayView->fillEntries(activityEntries, summaries, headlineEntries);
+        dayView->fillEntries(activityEntries, summaries, headlineEntries, datesWithDailyNotes);
     } else if (currentView() == CalendarView::Week) {
-        weekView->fillEntries(activityEntries, summaries, headlineEntries);
+        weekView->fillEntries(activityEntries, summaries, headlineEntries, datesWithDailyNotes);
     } else if (currentView() == CalendarView::Month) {
-        monthView->fillEntries(activityEntries, summaries, headlineEntries);
+        monthView->fillEntries(activityEntries, summaries, headlineEntries, datesWithDailyNotes);
     }
     filterSpacerAction->setVisible(isFiltered);
     filterLabelAction->setVisible(isFiltered);
+}
+
+
+void
+Calendar::savePendingEdits
+()
+{
+    dayView->saveDailyNoteIfDirty();
+}
+
+
+void
+Calendar::editTrainingPlan
+()
+{
+    if (dailyNotes == nullptr) {
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Training plan"));
+    QVBoxLayout *layout = new QVBoxLayout(&dialog);
+    QPlainTextEdit *edit = new QPlainTextEdit(dailyNotes->loadPlan());
+    edit->setMinimumSize(static_cast<int>(520 * dpiXFactor), static_cast<int>(360 * dpiYFactor));
+    layout->addWidget(edit, 1);
+    QDialogButtonBox *buttonBox = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close);
+    layout->addWidget(buttonBox);
+    connect(buttonBox->button(QDialogButtonBox::Save), &QPushButton::clicked, [&]() {
+        if (dailyNotes->savePlan(edit->toPlainText())) {
+            emit dailyNotesChanged();
+        }
+    });
+    connect(buttonBox->button(QDialogButtonBox::Close), &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
 }
 
 

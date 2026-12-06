@@ -48,6 +48,7 @@ AthleteBackup::AthleteBackup(QDir athleteHome)
     sourceFolderList.append(athleteDirs->calendar());
     sourceFolderList.append(athleteDirs->workouts());
     sourceFolderList.append(athleteDirs->media());
+    sourceFolderList.append(athleteDirs->notes());
 }
 
 AthleteBackup::~AthleteBackup()

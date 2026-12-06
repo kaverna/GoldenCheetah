@@ -1896,6 +1896,18 @@ paintHeadline
     painter->drawText(dayRect, alignFlags, dateText);
     painter->restore();
 
+    if (calendarDay.hasDailyNote) {
+        int dotR = std::max(2, static_cast<int>(2 * dpiXFactor));
+        QColor dotColor = opt.palette.color(QPalette::Highlight);
+        painter->setBrush(dotColor);
+        painter->setPen(Qt::NoPen);
+        int dotX = dayRect.x() - lineSpacing - dotR;
+        if (dotX < opt.rect.x() + leftMargin) {
+            dotX = dayRect.right() + lineSpacing;
+        }
+        painter->drawEllipse(QPoint(dotX, dayRect.center().y()), dotR, dotR);
+    }
+
     for (int i = 0; i < calendarDay.headlineEntries.size(); ++i) {
         CalendarEntry calEntry = calendarDay.headlineEntries[i];
         int x = opt.rect.x() + opt.rect.width() - rightMargin - i * (lineHeight + lineSpacing) - lineHeight;

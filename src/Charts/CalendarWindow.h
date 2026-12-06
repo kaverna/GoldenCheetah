@@ -33,6 +33,7 @@
 #include "Calendar.h"
 #include "CalendarData.h"
 #include "CalendarSync.h"
+#include "DailyNotes.h"
 
 
 struct LinkEntry {
@@ -141,9 +142,11 @@ class CalendarWindow : public GcChartWindow, public CloudCalendarLister
 
     protected:
         void showEvent(QShowEvent*) override;
+        void hideEvent(QHideEvent *event) override;
 
     private:
         Context *context;
+        DailyNotes dailyNotes;
         bool first = true;
 
         QPalette palette;
