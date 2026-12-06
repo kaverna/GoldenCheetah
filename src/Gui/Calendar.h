@@ -106,6 +106,7 @@ signals:
     void delPhase(CalendarEntry entry);
     void syncToRemote(QString cloudServiceName, CalendarEntry entry);
     void syncToRemote(QString cloudServiceName);
+    void editDayNote(QDate date);
 
 protected:
     QMenu *buildContextMenu(const CalendarDay &day, CalendarEntry const * const entryPtr, const QTime &time, bool isInDateRange, const DateRangeDesc &drDesc);
@@ -271,6 +272,8 @@ public:
 
     bool setDay(const QDate &date);
     void saveDailyNoteIfDirty();
+    void reloadDailyNoteForDate(const QDate &date);
+    void focusDailyNoteTab();
     void setFirstDayOfWeek(Qt::DayOfWeek firstDayOfWeek);
     void setMeasureTime(QTime time);
     void setStartHour(int hour);
@@ -287,6 +290,7 @@ signals:
     void entryMoved(CalendarEntry activity, QDate srcDay, QDate destDay, QTime destTime);
     void dayChanged(QDate date);
     void dailyNoteSaved(QDate date);
+    void editDayNote(QDate date);
 
     void showInTrainMode(CalendarEntry activity);
     void filterSimilar(CalendarEntry activity);
@@ -362,6 +366,7 @@ public:
 signals:
     void entryMoved(CalendarEntry activity, QDate srcDay, QDate destDay, QTime destTime);
     void dayChanged(QDate date);
+    void editDayNote(QDate date);
 
     void showInTrainMode(CalendarEntry activity);
     void filterSimilar(CalendarEntry activity);
@@ -485,7 +490,8 @@ private:
     QAction *filterSpacerAction;
     QLabel *filterLabel;
     QAction *filterLabelAction;
-    QAction *trainingPlanAction;
+    QPushButton *dayNoteButton;
+    QPushButton *trainingPlanButton;
     QStackedWidget *viewStack;
     CalendarDayView *dayView;
     CalendarWeekView *weekView;
@@ -498,6 +504,8 @@ private:
 
 private slots:
     void populateDateMenu();
+    void editSelectedDayNote();
+    void editDayNote(QDate date);
     void editTrainingPlan();
 };
 

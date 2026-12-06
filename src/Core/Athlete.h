@@ -179,7 +179,7 @@ class AthleteDirectoryStructure : public QObject {
             QDir planned() { return QDir(myhome.absolutePath()+"/"+athlete_planned);}
             QDir snippets() { return QDir(myhome.absolutePath()+"/"+athlete_snippets);}
             QDir media() { return QDir(myhome.absolutePath()+"/"+athlete_media);}
-            QDir notes() { return QDir(myhome.absolutePath()+"/"+athlete_notes);}
+            QDir notes() const { return QDir(myhome.absolutePath()+"/"+athlete_notes);}
             QDir root() { return myhome; }
 
             // supporting functions to work with the subDirs

@@ -35,6 +35,7 @@
 #include <QDrag>
 #include <QMimeData>
 #include <QDebug>
+#include <QLocale>
 
 #include "Colors.h"
 #include "Settings.h"
@@ -187,6 +188,10 @@ CalendarBaseTable::buildContextMenu
     QString syncEntity;
     QMenu *contextMenu = new QMenu();
     const QString ellipsis = QStringLiteral("...");
+    if (day.date.isValid()) {
+        contextMenu->addAction(tr("Edit day note…"), this, [this, day]() { emit editDayNote(day.date); });
+        contextMenu->addSeparator();
+    }
     if (entryPtr != nullptr) {
         CalendarEntry entry = *entryPtr; // Prevent dereferencing of dangling pointer in lambdas
         switch (entry.type) {
@@ -1639,6 +1644,7 @@ CalendarDayView::CalendarDayView
     connect(dayTable, &CalendarDayTable::delEvent, this, &CalendarDayView::delEvent);
     connect(dayTable, QOverload<QString, CalendarEntry>::of(&CalendarDayTable::syncToRemote), this, QOverload<QString, CalendarEntry>::of(&CalendarDayView::syncToRemote));
     connect(dayTable, QOverload<QString>::of(&CalendarDayTable::syncToRemote), this, QOverload<QString>::of(&CalendarDayView::syncToRemote));
+    connect(dayTable, &CalendarDayTable::editDayNote, this, &CalendarDayView::editDayNote);
 
     ensureDailyNoteTab();
 }
@@ -1648,26 +1654,30 @@ void
 CalendarDayView::ensureDailyNoteTab
 ()
 {
-    if (dailyNotePage != nullptr) {
-        return;
+    if (dailyNotePage == nullptr) {
+        dailyNotePage = new QWidget();
+        QVBoxLayout *noteLayout = new QVBoxLayout(dailyNotePage);
+        QLabel *heading = new QLabel(tr("<b>Daily note</b> — short journal for the selected day. Note sleep, stress, travel, meals, hydration, and anything that helps interpret training."));
+        heading->setWordWrap(true);
+        noteLayout->addWidget(heading);
+        dailyNoteEdit = new QPlainTextEdit();
+        dailyNoteEdit->setPlaceholderText(tr("Sleep, stress, travel, meals, hydration, and other context for this day…"));
+        dailyNoteEdit->setTabChangesFocus(true);
+        noteLayout->addWidget(dailyNoteEdit, 1);
+        dailyNoteStatusLabel = new QLabel();
+        dailyNoteStatusLabel->setAlignment(Qt::AlignRight);
+        noteLayout->addWidget(dailyNoteStatusLabel);
+        connect(dailyNoteEdit, &QPlainTextEdit::textChanged, this, [this]() {
+            if (dailyNoteLoading) {
+                return;
+            }
+            dailyNoteDirty = true;
+            updateDailyNoteStatus();
+        });
     }
-    dailyNotePage = new QWidget();
-    QVBoxLayout *noteLayout = new QVBoxLayout(dailyNotePage);
-    dailyNoteEdit = new QPlainTextEdit();
-    dailyNoteEdit->setPlaceholderText(tr("Life context and nutrition notes for this day…"));
-    dailyNoteEdit->setTabChangesFocus(true);
-    noteLayout->addWidget(dailyNoteEdit, 1);
-    dailyNoteStatusLabel = new QLabel();
-    dailyNoteStatusLabel->setAlignment(Qt::AlignRight);
-    noteLayout->addWidget(dailyNoteStatusLabel);
-    measureTabs->addTab(dailyNotePage, tr("Daily note"));
-    connect(dailyNoteEdit, &QPlainTextEdit::textChanged, this, [this]() {
-        if (dailyNoteLoading) {
-            return;
-        }
-        dailyNoteDirty = true;
-        updateDailyNoteStatus();
-    });
+    if (measureTabs->indexOf(dailyNotePage) < 0) {
+        measureTabs->addTab(dailyNotePage, tr("Daily note"));
+    }
 }
 
 
@@ -1713,6 +1723,29 @@ CalendarDayView::saveDailyNoteIfDirty
         dailyNoteDirty = false;
         updateDailyNoteStatus();
         emit dailyNoteSaved(loadedNoteDate);
+    }
+}
+
+
+void
+CalendarDayView::reloadDailyNoteForDate
+(const QDate &date)
+{
+    if (loadedNoteDate.isValid() && loadedNoteDate == date) {
+        loadDailyNote(date);
+    }
+}
+
+
+void
+CalendarDayView::focusDailyNoteTab
+()
+{
+    ensureDailyNoteTab();
+    int noteTabIndex = measureTabs->indexOf(dailyNotePage);
+    if (noteTabIndex >= 0) {
+        measureTabs->setCurrentIndex(noteTabIndex);
+        dailyNoteEdit->setFocus();
     }
 }
 
@@ -1834,13 +1867,12 @@ CalendarDayView::updateMeasures
 (const QDate &date)
 {
     int currentIndex = measureTabs->currentIndex();
-    while (measureTabs->count() > 0) {
-        QWidget *page = measureTabs->widget(0);
+    for (int i = measureTabs->count() - 1; i >= 0; --i) {
+        QWidget *page = measureTabs->widget(i);
         if (page == dailyNotePage) {
-            measureTabs->removeTab(0);
             continue;
         }
-        measureTabs->removeTab(0);
+        measureTabs->removeTab(i);
         delete page;
     }
     bool metricUnits = GlobalContext::context()->useMetricUnits;
@@ -2058,6 +2090,7 @@ CalendarWeekView::CalendarWeekView
     connect(weekTable, &CalendarDayTable::delEvent, this, &CalendarWeekView::delEvent);
     connect(weekTable, QOverload<QString, CalendarEntry>::of(&CalendarDayTable::syncToRemote), this, QOverload<QString, CalendarEntry>::of(&CalendarWeekView::syncToRemote));
     connect(weekTable, QOverload<QString>::of(&CalendarDayTable::syncToRemote), this, QOverload<QString>::of(&CalendarWeekView::syncToRemote));
+    connect(weekTable, &CalendarDayTable::editDayNote, this, &CalendarWeekView::editDayNote);
 
     setDay(date);
 }
@@ -2209,9 +2242,15 @@ Calendar::Calendar
     stretch->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar->addWidget(stretch);
 
-    trainingPlanAction = toolbar->addAction(tr("Training plan…"));
-    trainingPlanAction->setEnabled(dailyNotes != nullptr);
-    connect(trainingPlanAction, &QAction::triggered, this, &Calendar::editTrainingPlan);
+    dayNoteButton = new QPushButton(tr("Day note…"));
+    dayNoteButton->setEnabled(dailyNotes != nullptr);
+    connect(dayNoteButton, &QPushButton::clicked, this, &Calendar::editSelectedDayNote);
+    toolbar->addWidget(dayNoteButton);
+
+    trainingPlanButton = new QPushButton(tr("Training plan…"));
+    trainingPlanButton->setEnabled(dailyNotes != nullptr);
+    connect(trainingPlanButton, &QPushButton::clicked, this, &Calendar::editTrainingPlan);
+    toolbar->addWidget(trainingPlanButton);
 
     QActionGroup *viewGroup = new QActionGroup(toolbar);
     dayAction = toolbar->addAction(tr("Day"));
@@ -2242,6 +2281,7 @@ Calendar::Calendar
     connect(dayView, &CalendarDayView::dailyNoteSaved, this, [this]() {
         emit dailyNotesChanged();
     });
+    connect(dayView, &CalendarDayView::editDayNote, this, &Calendar::editDayNote);
     connect(dayView, &CalendarDayView::entryMoved, this, &Calendar::moveActivity);
 
     connect(dayView, &CalendarDayView::linkActivity, this, &Calendar::linkActivity);
@@ -2278,6 +2318,7 @@ Calendar::Calendar
             setNavButtonState();
         }
     });
+    connect(weekView, &CalendarWeekView::editDayNote, this, &Calendar::editDayNote);
     connect(weekView, &CalendarWeekView::entryMoved, this, &Calendar::moveActivity);
 
     connect(weekView, &CalendarWeekView::linkActivity, this, &Calendar::linkActivity);
@@ -2307,6 +2348,7 @@ Calendar::Calendar
     connect(weekView, QOverload<QString, CalendarEntry>::of(&CalendarWeekView::syncToRemote), this, QOverload<QString, CalendarEntry>::of(&Calendar::syncToRemote));
     connect(weekView, QOverload<QString>::of(&CalendarWeekView::syncToRemote), this, QOverload<QString>::of(&Calendar::syncToRemote));
 
+    connect(monthView, &CalendarMonthTable::editDayNote, this, &Calendar::editDayNote);
     connect(monthView, &CalendarMonthTable::entryDblClicked, this, [this](const CalendarDay &day, int entryIdx) {
         viewActivity(day.entries[entryIdx]);
     });
@@ -2419,6 +2461,46 @@ Calendar::savePendingEdits
 ()
 {
     dayView->saveDailyNoteIfDirty();
+}
+
+
+void
+Calendar::editSelectedDayNote
+()
+{
+    editDayNote(selectedDate());
+}
+
+
+void
+Calendar::editDayNote
+(QDate date)
+{
+    if (dailyNotes == nullptr || ! date.isValid()) {
+        return;
+    }
+    savePendingEdits();
+    QDialog dialog(this);
+    QLocale locale;
+    dialog.setWindowTitle(tr("Day note — %1").arg(locale.toString(date, QLocale::LongFormat)));
+    QVBoxLayout *layout = new QVBoxLayout(&dialog);
+    QLabel *hint = new QLabel(tr("Use this as a short journal for the day. Capture sleep, stress, travel, meals, hydration, and anything else that helps explain how training felt."));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    QPlainTextEdit *edit = new QPlainTextEdit(dailyNotes->loadDay(date));
+    edit->setPlaceholderText(tr("Sleep, stress, travel, meals, hydration, and other context for this day…"));
+    edit->setMinimumSize(static_cast<int>(520 * dpiXFactor), static_cast<int>(360 * dpiYFactor));
+    layout->addWidget(edit, 1);
+    QDialogButtonBox *buttonBox = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close);
+    layout->addWidget(buttonBox);
+    connect(buttonBox->button(QDialogButtonBox::Save), &QPushButton::clicked, [&]() {
+        if (dailyNotes->saveDay(date, edit->toPlainText())) {
+            emit dailyNotesChanged();
+            dayView->reloadDailyNoteForDate(date);
+        }
+    });
+    connect(buttonBox->button(QDialogButtonBox::Close), &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
 }
 
 
