@@ -49,7 +49,7 @@ McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(contex
 
     readOnly = new QCheckBox(tr("Read only"), this);
     readOnly->setChecked(appsettings->cvalue(athlete, GC_MCP_READONLY, true).toBool());
-    readOnly->setToolTip(tr("Checked by default. Uncheck to allow write tools for this athlete. Those tools still require confirm=true."));
+    readOnly->setToolTip(tr("Checked by default. Saved for a future write gate. This build publishes only read tools."));
 
     tokenEdit = new QLineEdit(this);
     tokenEdit->setEchoMode(QLineEdit::Password);
@@ -73,7 +73,8 @@ McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(contex
 
     QLabel *help = new QLabel(tr("The token is stored in this athlete's config/athlete-private.ini. "
                                  "A client must send Authorization: Bearer and is limited to this athlete. "
-                                 "Read only stays on unless you uncheck it. Write tools then require confirm=true and can only create notes/YYYY-MM-DD.md. "
+                                 "Read only stays on unless you uncheck it. The flag is saved for a later write surface. "
+                                 "No write tools are available, and MCP does not create or change athlete files. "
                                  "Also enable API Web Services in Preferences. The listener host must stay on 127.0.0.1."), this);
     help->setWordWrap(true);
 

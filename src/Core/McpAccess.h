@@ -31,7 +31,7 @@ struct McpGrant {
     QString name;
     bool enabled;
     QString token;
-    // Missing ini key stays true. Write tools are advertised only when this is false.
+    // Missing ini key stays true. Stored for a future write gate. No write tools are published.
     bool readOnly;
 };
 
@@ -116,13 +116,14 @@ McpAuth authorizeBearer(const QList<McpGrant> &grants, const QByteArray &present
 // `label` "token" checks a bearer secret. Any other label checks one path segment.
 QString mcpCheckPathToken(const QString &value, const QString &label, bool required);
 QStringList mcpReadOnlyToolNames();
+// Empty until a write tool is published. tools/list stays the read catalog until then.
 QStringList mcpWriteToolNames();
-// `readOnly` false is the only way a write tool runs. The athlete argument is the
-// bearer-token match. Writes stay under that athlete's notes/ directory.
+// `athlete` is the bearer-token match. `readOnly` is reported by gc_whoami.
+// No tool writes athlete files.
 McpToolReply mcpDispatch(const QString &athletesRoot, const QString &athlete,
                          const QString &name, const QJsonObject &arguments,
                          bool readOnly);
-// Reads only the named athlete's files. Write tools return a read-only error.
+// Reads only the named athlete's files. Unknown names, including former write tools, error.
 McpToolReply mcpReadOnly(const QString &athletesRoot, const QString &athlete,
                          const QString &name, const QJsonObject &arguments);
 void handleMcp(const McpInbound &in, const QList<McpGrant> &grants,

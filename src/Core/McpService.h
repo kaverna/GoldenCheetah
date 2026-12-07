@@ -27,9 +27,9 @@ class QSettings;
 
 // Streamable HTTP MCP endpoint (POST /mcp) on the shared localhost listener.
 // Each athlete opts in with their own bearer token. A token can read only
-// that athlete. Write tools stay off unless that athlete's mcp/readonly
-// is false. GET (SSE) is not implemented. The REST API is everything
-// except /mcp and is unchanged.
+// that athlete. mcp/readonly is stored (default true) for a future write
+// gate. No write tools are published. GET (SSE) is not implemented. The
+// REST API is everything except /mcp and is unchanged.
 class McpService : public HttpRequestHandler, public McpToolSink
 {
 
