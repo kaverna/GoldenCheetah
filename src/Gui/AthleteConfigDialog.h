@@ -30,6 +30,10 @@
 
 
 // ATHLETE PAGE
+#ifdef GC_WANT_HTTP
+class McpAthletePage;
+#endif
+
 class AthleteConfig : public QWidget
 {
     Q_OBJECT
@@ -54,6 +58,9 @@ class AthleteConfig : public QWidget
         PaceZonePage *paceZonePage;
         AutoImportPage *autoImportPage;
         BackupPage *backupPage;
+#ifdef GC_WANT_HTTP
+        McpAthletePage *mcpPage;
+#endif
 };
 
 class AthleteConfigDialog : public QDialog

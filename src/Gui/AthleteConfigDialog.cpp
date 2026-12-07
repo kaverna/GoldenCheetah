@@ -31,6 +31,9 @@
 
 #include "AddDeviceWizard.h"
 #include "MainWindow.h"
+#ifdef GC_WANT_HTTP
+#include "McpAthletePage.h"
+#endif
 
 AthleteConfigDialog::AthleteConfigDialog(QDir _home, Context *context) :
     QDialog(NULL), home(_home), context(context)
@@ -212,6 +215,10 @@ AthleteConfig::AthleteConfig(QDir home, Context *context) :
     tabs->addTab(modelPage, tr("Model"));
     tabs->addTab(autoImportPage, tr("Auto Import"));
     tabs->addTab(backupPage, tr("Backup"));
+#ifdef GC_WANT_HTTP
+    mcpPage = new McpAthletePage(context);
+    tabs->addTab(mcpPage, tr("MCP"));
+#endif
 
     mainLayout->addWidget(tabs);
 }
@@ -230,6 +237,9 @@ qint32 AthleteConfig::saveClicked()
     state |= credentialsPage->saveClicked();
     state |= autoImportPage->saveClicked();
     state |= backupPage->saveClicked();
+#ifdef GC_WANT_HTTP
+    state |= mcpPage->saveClicked();
+#endif
 
     return state;
 }

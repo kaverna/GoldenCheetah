@@ -81,7 +81,8 @@ QString gcroot;
 QApplication *application;
 
 #ifdef GC_WANT_HTTP
-#include "APIWebService.h"
+#include "IntegrationRequestHandler.h"
+#include "McpAccess.h"
 HttpListener *listener = NULL;
 #endif
 
@@ -699,7 +700,17 @@ main(int argc, char *argv[])
                 if (origin != "") corsOrigins << origin;
             }
 
-            listener=new HttpListener(settings,new APIWebService(home, corsOrigins, application),application);
+            QString bindHost = settings->value("host").toString();
+            QString normalizedBind;
+            if (!mcpLoopbackBindAddress(bindHost, normalizedBind)) {
+                qWarning() << "GoldenCheetah MCP is disabled because httpserver.ini host is not a loopback address ("
+                           << (bindHost.isEmpty() ? QString("any") : bindHost)
+                           << "). The REST API will still start.";
+            } else if (nogui) {
+                qDebug()<<"MCP endpoint:"<<McpService::localUrl(httpini);
+            }
+
+            listener=new HttpListener(settings,new IntegrationRequestHandler(home, corsOrigins, settings, application),application);
 
             // if not going on to launch a gui...
             if (nogui) {

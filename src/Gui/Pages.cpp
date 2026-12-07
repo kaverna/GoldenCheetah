@@ -284,6 +284,9 @@ GeneralPage::GeneralPage(Context *context) : context(context)
 #endif
 #ifdef GC_WANT_HTTP
     form->addRow("", startHttp);
+    QLabel *mcpNote = new QLabel(tr("MCP is a read-only endpoint on this listener. Each athlete turns it on, with their own bearer token, under Athlete settings."));
+    mcpNote->setWordWrap(true);
+    form->addRow("", mcpNote);
 #endif
 #ifdef GC_WANT_PYTHON
     form->addRow("", embedPython);
