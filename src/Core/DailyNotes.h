@@ -12,11 +12,13 @@
 
 #include <QDate>
 #include <QString>
+#include <QCoreApplication>
 
 class AthleteDirectoryStructure;
 
 class DailyNotes
 {
+    Q_DECLARE_TR_FUNCTIONS(DailyNotes)
 public:
     explicit DailyNotes(const AthleteDirectoryStructure *home);
 

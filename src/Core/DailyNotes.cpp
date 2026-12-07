@@ -44,28 +44,35 @@ DailyNotes::defaultDayTemplate(const QDate &date)
     return QString(
         "# %1\n"
         "\n"
-        "## Contexto de vida\n"
+        "## %2\n"
         "\n"
-        "## Alimentação\n"
-    ).arg(date.toString(Qt::ISODate));
+        "## %3\n"
+    ).arg(date.toString(Qt::ISODate),
+         tr("Life context"),
+         tr("Nutrition"));
 }
 
 QString
 DailyNotes::defaultPlanTemplate()
 {
     return QString(
-        "# Plano de treino\n"
+        "# %1\n"
         "\n"
-        "## Objetivos\n"
+        "## %2\n"
         "\n"
-        "## Dados históricos (referência)\n"
+        "## %3\n"
         "\n"
-        "## Macrociclo\n"
+        "## %4\n"
         "\n"
-        "## Mesociclos\n"
+        "## %5\n"
         "\n"
-        "## Recomendações\n"
-    );
+        "## %6\n"
+    ).arg(tr("Training plan"),
+         tr("Goals"),
+         tr("Historical data (reference)"),
+         tr("Macrocycle"),
+         tr("Mesocycles"),
+         tr("Recommendations"));
 }
 
 QString

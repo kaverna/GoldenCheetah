@@ -6363,9 +6363,53 @@ ddd, dd MMM yyyy</source>
         <source>Week %1 (%2 - %3)</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Day note…</source>
+        <translation>Nota do dia…</translation>
+    </message>
+    <message>
+        <source>Training plan…</source>
+        <translation>Plano de treino…</translation>
+    </message>
+    <message>
+        <source>Previous day</source>
+        <translation>Dia anterior</translation>
+    </message>
+    <message>
+        <source>Next day</source>
+        <translation>Próximo dia</translation>
+    </message>
+    <message>
+        <source>Day note — %1</source>
+        <translation>Nota do dia — %1</translation>
+    </message>
+    <message>
+        <source>Use this as a short journal for the day. Capture sleep, stress, travel, meals, hydration, and anything else that helps explain how training felt.</source>
+        <translation>Use como um diário curto do dia. Anote sono, estresse, viagem, refeições, hidratação e o que mais ajudar a interpretar o treino.</translation>
+    </message>
+    <message>
+        <source>Sleep, stress, travel, meals, hydration, and other context for this day…</source>
+        <translation>Sono, estresse, viagem, refeições, hidratação e outros contextos deste dia…</translation>
+    </message>
+    <message>
+        <source>Day note</source>
+        <translation>Nota do dia</translation>
+    </message>
+    <message>
+        <source>Save changes to the note for %1?</source>
+        <translation>Salvar alterações da nota de %1?</translation>
+    </message>
+    <message>
+        <source>Training plan</source>
+        <translation>Plano de treino</translation>
+    </message>
 </context>
 <context>
     <name>CalendarBaseTable</name>
+    <message>
+        <source>Edit day note…</source>
+        <translation>Editar nota do dia…</translation>
+    </message>
     <message>
         <location filename="../../Gui/Calendar.cpp" line="173"/>
         <location filename="../../Gui/Calendar.cpp" line="197"/>
@@ -6549,7 +6593,66 @@ ddd, dd MMM yyyy</source>
     </message>
 </context>
 <context>
+    <name>DailyNotes</name>
+    <message>
+        <source>Life context</source>
+        <translation>Contexto de vida</translation>
+    </message>
+    <message>
+        <source>Nutrition</source>
+        <translation>Alimentação</translation>
+    </message>
+    <message>
+        <source>Training plan</source>
+        <translation>Plano de treino</translation>
+    </message>
+    <message>
+        <source>Goals</source>
+        <translation>Objetivos</translation>
+    </message>
+    <message>
+        <source>Historical data (reference)</source>
+        <translation>Dados históricos (referência)</translation>
+    </message>
+    <message>
+        <source>Macrocycle</source>
+        <translation>Macrociclo</translation>
+    </message>
+    <message>
+        <source>Mesocycles</source>
+        <translation>Mesociclos</translation>
+    </message>
+    <message>
+        <source>Recommendations</source>
+        <translation>Recomendações</translation>
+    </message>
+</context>
+<context>
     <name>CalendarDayView</name>
+    <message>
+        <source>Previous day</source>
+        <translation>Dia anterior</translation>
+    </message>
+    <message>
+        <source>Next day</source>
+        <translation>Próximo dia</translation>
+    </message>
+    <message>
+        <source>&lt;b&gt;Daily note&lt;/b&gt; — short journal for the selected day. Note sleep, stress, travel, meals, hydration, and anything that helps interpret training.</source>
+        <translation>&lt;b&gt;Nota diária&lt;/b&gt; — diário curto do dia selecionado. Anote sono, estresse, viagem, refeições, hidratação e o que mais ajudar a interpretar o treino.</translation>
+    </message>
+    <message>
+        <source>Sleep, stress, travel, meals, hydration, and other context for this day…</source>
+        <translation>Sono, estresse, viagem, refeições, hidratação e outros contextos deste dia…</translation>
+    </message>
+    <message>
+        <source>Daily note</source>
+        <translation>Nota diária</translation>
+    </message>
+    <message>
+        <source>Unsaved changes</source>
+        <translation>Alterações não salvas</translation>
+    </message>
     <message>
         <location filename="../../Gui/Calendar.cpp" line="1762"/>
         <source>

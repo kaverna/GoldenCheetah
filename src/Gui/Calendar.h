@@ -26,6 +26,7 @@
 #include <QToolBar>
 #include <QMenu>
 #include <QLabel>
+#include <QPushButton>
 #include <QComboBox>
 #include <QDate>
 #include <QStringList>
@@ -330,6 +331,9 @@ private:
     CalendarDayTable *dayTable;
     QTime measureTime;
     QWidget *dailyNotePage = nullptr;
+    QPushButton *dailyNotePrevButton = nullptr;
+    QLabel *dailyNoteDateLabel = nullptr;
+    QPushButton *dailyNoteNextButton = nullptr;
     QPlainTextEdit *dailyNoteEdit = nullptr;
     QLabel *dailyNoteStatusLabel = nullptr;
     QDate loadedNoteDate;
@@ -341,6 +345,7 @@ private:
     void ensureDailyNoteTab();
     void loadDailyNote(const QDate &date);
     void updateDailyNoteStatus();
+    void updateDailyNoteNav();
 };
 
 

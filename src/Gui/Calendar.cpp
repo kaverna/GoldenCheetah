@@ -36,6 +36,8 @@
 #include <QMimeData>
 #include <QDebug>
 #include <QLocale>
+#include <QMessageBox>
+#include <QFont>
 
 #include "Colors.h"
 #include "Settings.h"
@@ -1657,6 +1659,35 @@ CalendarDayView::ensureDailyNoteTab
     if (dailyNotePage == nullptr) {
         dailyNotePage = new QWidget();
         QVBoxLayout *noteLayout = new QVBoxLayout(dailyNotePage);
+        QHBoxLayout *dateNavLayout = new QHBoxLayout();
+        dailyNotePrevButton = new QPushButton();
+        dailyNotePrevButton->setToolTip(tr("Previous day"));
+        dailyNoteDateLabel = new QLabel();
+        dailyNoteDateLabel->setAlignment(Qt::AlignCenter);
+        QFont dateFont = dailyNoteDateLabel->font();
+        dateFont.setBold(true);
+        dailyNoteDateLabel->setFont(dateFont);
+        dailyNoteNextButton = new QPushButton();
+        dailyNoteNextButton->setToolTip(tr("Next day"));
+        QString navIconMode = GCColor::isPaletteDark(palette()) ? "dark" : "light";
+        dailyNotePrevButton->setIcon(QIcon(QString(":images/breeze/%1/go-previous.svg").arg(navIconMode)));
+        dailyNoteNextButton->setIcon(QIcon(QString(":images/breeze/%1/go-next.svg").arg(navIconMode)));
+        dateNavLayout->addWidget(dailyNotePrevButton);
+        dateNavLayout->addWidget(dailyNoteDateLabel, 1);
+        dateNavLayout->addWidget(dailyNoteNextButton);
+        noteLayout->addLayout(dateNavLayout);
+        connect(dailyNotePrevButton, &QPushButton::clicked, this, [this]() {
+            const QDate prev = dayTable->selectedDate().addDays(-1);
+            if (dayTable->isInDateRange(prev)) {
+                setDay(prev);
+            }
+        });
+        connect(dailyNoteNextButton, &QPushButton::clicked, this, [this]() {
+            const QDate next = dayTable->selectedDate().addDays(1);
+            if (dayTable->isInDateRange(next)) {
+                setDay(next);
+            }
+        });
         QLabel *heading = new QLabel(tr("<b>Daily note</b> — short journal for the selected day. Note sleep, stress, travel, meals, hydration, and anything that helps interpret training."));
         heading->setWordWrap(true);
         noteLayout->addWidget(heading);
@@ -1709,6 +1740,25 @@ CalendarDayView::loadDailyNote
     loadedNoteDate = date;
     dailyNoteDirty = false;
     updateDailyNoteStatus();
+    updateDailyNoteNav();
+}
+
+
+void
+CalendarDayView::updateDailyNoteNav
+()
+{
+    if (dailyNoteDateLabel == nullptr) {
+        return;
+    }
+    QLocale locale;
+    dailyNoteDateLabel->setText(locale.toString(loadedNoteDate, QLocale::LongFormat));
+    if (dailyNotePrevButton != nullptr) {
+        dailyNotePrevButton->setEnabled(dayTable->isInDateRange(loadedNoteDate.addDays(-1)));
+    }
+    if (dailyNoteNextButton != nullptr) {
+        dailyNoteNextButton->setEnabled(dayTable->isInDateRange(loadedNoteDate.addDays(1)));
+    }
 }
 
 
@@ -1827,6 +1877,7 @@ CalendarDayView::limitDateRange
 {
     dayDateSelector->limitDateRange(dr);
     dayTable->limitDateRange(dr, drDesc);
+    updateDailyNoteNav();
 }
 
 
@@ -2482,24 +2533,107 @@ Calendar::editDayNote
     savePendingEdits();
     QDialog dialog(this);
     QLocale locale;
-    dialog.setWindowTitle(tr("Day note — %1").arg(locale.toString(date, QLocale::LongFormat)));
+    QDate noteDate = date;
     QVBoxLayout *layout = new QVBoxLayout(&dialog);
+    QString navIconMode = GCColor::isPaletteDark(palette()) ? "dark" : "light";
+    QHBoxLayout *dateNavLayout = new QHBoxLayout();
+    QPushButton *prevButton = new QPushButton();
+    prevButton->setIcon(QIcon(QString(":images/breeze/%1/go-previous.svg").arg(navIconMode)));
+    prevButton->setToolTip(tr("Previous day"));
+    QLabel *dateLabel = new QLabel();
+    dateLabel->setAlignment(Qt::AlignCenter);
+    QFont dateFont = dateLabel->font();
+    dateFont.setBold(true);
+    dateLabel->setFont(dateFont);
+    QPushButton *nextButton = new QPushButton();
+    nextButton->setIcon(QIcon(QString(":images/breeze/%1/go-next.svg").arg(navIconMode)));
+    nextButton->setToolTip(tr("Next day"));
+    dateNavLayout->addWidget(prevButton);
+    dateNavLayout->addWidget(dateLabel, 1);
+    dateNavLayout->addWidget(nextButton);
+    layout->addLayout(dateNavLayout);
     QLabel *hint = new QLabel(tr("Use this as a short journal for the day. Capture sleep, stress, travel, meals, hydration, and anything else that helps explain how training felt."));
     hint->setWordWrap(true);
     layout->addWidget(hint);
-    QPlainTextEdit *edit = new QPlainTextEdit(dailyNotes->loadDay(date));
+    QPlainTextEdit *edit = new QPlainTextEdit();
     edit->setPlaceholderText(tr("Sleep, stress, travel, meals, hydration, and other context for this day…"));
     edit->setMinimumSize(static_cast<int>(520 * dpiXFactor), static_cast<int>(360 * dpiYFactor));
     layout->addWidget(edit, 1);
     QDialogButtonBox *buttonBox = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close);
     layout->addWidget(buttonBox);
-    connect(buttonBox->button(QDialogButtonBox::Save), &QPushButton::clicked, [&]() {
-        if (dailyNotes->saveDay(date, edit->toPlainText())) {
+
+    auto refreshChrome = [&]() {
+        dateLabel->setText(locale.toString(noteDate, QLocale::LongFormat));
+        dialog.setWindowTitle(tr("Day note — %1").arg(locale.toString(noteDate, QLocale::LongFormat)));
+        prevButton->setEnabled(isInDateRange(noteDate.addDays(-1)));
+        nextButton->setEnabled(isInDateRange(noteDate.addDays(1)));
+    };
+
+    auto isDirty = [&]() {
+        return edit->toPlainText() != dailyNotes->loadDay(noteDate);
+    };
+
+    auto saveCurrent = [&]() -> bool {
+        if (dailyNotes->saveDay(noteDate, edit->toPlainText())) {
             emit dailyNotesChanged();
-            dayView->reloadDailyNoteForDate(date);
+            dayView->reloadDailyNoteForDate(noteDate);
+            return true;
+        }
+        return false;
+    };
+
+    auto confirmLeaveIfDirty = [&]() -> bool {
+        if (! isDirty()) {
+            return true;
+        }
+        QMessageBox msgBox(QMessageBox::Question,
+                           tr("Day note"),
+                           tr("Save changes to the note for %1?").arg(locale.toString(noteDate, QLocale::LongFormat)),
+                           QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+                           &dialog);
+        msgBox.setDefaultButton(QMessageBox::Save);
+        switch (msgBox.exec()) {
+        case QMessageBox::Save:
+            return saveCurrent();
+        case QMessageBox::Discard:
+            return true;
+        default:
+            return false;
+        }
+    };
+
+    auto loadNote = [&](const QDate &newDate) {
+        noteDate = newDate;
+        edit->setPlainText(dailyNotes->loadDay(noteDate));
+        refreshChrome();
+        setDate(noteDate);
+        updateHeader();
+        setNavButtonState();
+    };
+
+    auto stepDay = [&](int delta) {
+        const QDate target = noteDate.addDays(delta);
+        if (! isInDateRange(target)) {
+            return;
+        }
+        if (! confirmLeaveIfDirty()) {
+            return;
+        }
+        loadNote(target);
+    };
+
+    connect(prevButton, &QPushButton::clicked, [&]() { stepDay(-1); });
+    connect(nextButton, &QPushButton::clicked, [&]() { stepDay(1); });
+    connect(buttonBox->button(QDialogButtonBox::Save), &QPushButton::clicked, [&]() {
+        saveCurrent();
+    });
+    connect(buttonBox->button(QDialogButtonBox::Close), &QPushButton::clicked, &dialog, [&]() {
+        if (confirmLeaveIfDirty()) {
+            dialog.accept();
         }
     });
-    connect(buttonBox->button(QDialogButtonBox::Close), &QPushButton::clicked, &dialog, &QDialog::accept);
+
+    loadNote(date);
     dialog.exec();
 }
 
