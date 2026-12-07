@@ -469,6 +469,29 @@ bool mcpLoopbackBindAddress(const QString &host, QString &normalized)
     return false;
 }
 
+QString mcpLocalUrl(const QString &iniPath)
+{
+    QString host = QString("127.0.0.1");
+    int port = 12021;
+    if (QFileInfo(iniPath).isFile()) {
+        QSettings ini(iniPath, QSettings::IniFormat);
+        ini.setFallbacksEnabled(false);
+        if (ini.contains("host")) host = ini.value("host").toString();
+        if (ini.contains("port")) port = ini.value("port").toInt();
+    }
+    QString normalized;
+    if (!mcpLoopbackBindAddress(host, normalized) || port <= 0 || port > 65535) return QString();
+    if (normalized == QLatin1String("::1")) return QString("http://[::1]:%1/mcp").arg(port);
+    return QString("http://%1:%2/mcp").arg(normalized).arg(port);
+}
+
+QByteArray mcpLoopbackRefusal(const QString &bindHost)
+{
+    QString normalized;
+    if (mcpLoopbackBindAddress(bindHost, normalized)) return QByteArray();
+    return QByteArray("{\"error\":\"mcp requires a loopback listener\"}");
+}
+
 McpAuth authorizeBearer(const QList<McpGrant> &grants, const QByteArray &presentedToken)
 {
     McpAuth auth;

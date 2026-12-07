@@ -103,6 +103,13 @@ McpGrant mcpGrantFromIni(const QString &athleteName, const QString &iniPath);
 QList<McpGrant> mcpLoadAthleteGrants(const QString &athletesRoot);
 bool mcpTokensEqual(const QByteArray &a, const QByteArray &b);
 bool mcpLoopbackBindAddress(const QString &host, QString &normalized);
+// Printed endpoint. A missing file defaults to http://127.0.0.1:12021/mcp.
+// Empty when the host is not loopback or the port is unusable.
+// McpService::localUrl forwards here.
+QString mcpLocalUrl(const QString &iniPath);
+// JSON body served with HTTP 403 when `host` is not a loopback bind address.
+// Empty when /mcp may be served. McpService::service writes this body.
+QByteArray mcpLoopbackRefusal(const QString &bindHost);
 McpAuth authorizeBearer(const QList<McpGrant> &grants, const QByteArray &presentedToken);
 // `label` "token" checks a bearer secret. Any other label checks one path segment.
 QString mcpCheckPathToken(const QString &value, const QString &label, bool required);

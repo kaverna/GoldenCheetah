@@ -18,7 +18,6 @@
 
 #include "McpService.h"
 
-#include <QFileInfo>
 #include <QSettings>
 
 // GcUpgrade.h pulls in WebEngine. The protocol only needs a short version string.
@@ -55,29 +54,18 @@ McpService::call(const QString &athlete, const QString &name, const QJsonObject 
 QString
 McpService::localUrl(const QString &iniPath)
 {
-    QString host = QString("127.0.0.1");
-    int port = 12021;
-    if (QFileInfo(iniPath).isFile()) {
-        QSettings ini(iniPath, QSettings::IniFormat);
-        ini.setFallbacksEnabled(false);
-        if (ini.contains("host")) host = ini.value("host").toString();
-        if (ini.contains("port")) port = ini.value("port").toInt();
-    }
-    QString normalized;
-    if (!mcpLoopbackBindAddress(host, normalized) || port <= 0 || port > 65535) return QString();
-    if (normalized == QLatin1String("::1")) return QString("http://[::1]:%1/mcp").arg(port);
-    return QString("http://%1:%2/mcp").arg(normalized).arg(port);
+    return mcpLocalUrl(iniPath);
 }
 
 void
 McpService::service(HttpRequest &request, HttpResponse &response)
 {
     QString bindHost = httpSettings ? httpSettings->value("host").toString() : QString();
-    QString normalized;
-    if (!mcpLoopbackBindAddress(bindHost, normalized)) {
+    const QByteArray refusal = mcpLoopbackRefusal(bindHost);
+    if (!refusal.isEmpty()) {
         response.setStatus(403, "Forbidden");
         response.setHeader("Content-Type", "application/json");
-        response.write("{\"error\":\"mcp requires a loopback listener\"}", true);
+        response.write(refusal, true);
         return;
     }
 
