@@ -20,9 +20,11 @@
 #define _GC_McpKeys_h
 
 // Keys inside the athlete's config/athlete-private.ini (QSettings path syntax).
-// GC_MCP_ENABLED / GC_MCP_TOKEN in Settings.h are these keys with the
-// <athlete-private> store prefix. There is no global MCP token.
-#define MCP_ATHLETE_ENABLED_KEY "mcp/enabled"
-#define MCP_ATHLETE_TOKEN_KEY   "mcp/token"
+// GC_MCP_ENABLED / GC_MCP_TOKEN / GC_MCP_READONLY in Settings.h are these
+// keys with the <athlete-private> store prefix. There is no global MCP token.
+// readonly defaults to true when the key is missing.
+#define MCP_ATHLETE_ENABLED_KEY  "mcp/enabled"
+#define MCP_ATHLETE_TOKEN_KEY    "mcp/token"
+#define MCP_ATHLETE_READONLY_KEY "mcp/readonly"
 
 #endif

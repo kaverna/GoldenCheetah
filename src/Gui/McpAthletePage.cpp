@@ -44,8 +44,12 @@ static QString newToken()
 McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(context)
 {
     const QString athlete = context->athlete->cyclist;
-    enabled = new QCheckBox(tr("Allow MCP clients to read this athlete"), this);
+    enabled = new QCheckBox(tr("Allow MCP clients for this athlete"), this);
     enabled->setChecked(appsettings->cvalue(athlete, GC_MCP_ENABLED, false).toBool());
+
+    readOnly = new QCheckBox(tr("Read only"), this);
+    readOnly->setChecked(appsettings->cvalue(athlete, GC_MCP_READONLY, true).toBool());
+    readOnly->setToolTip(tr("Checked by default. Uncheck to allow write tools for this athlete. Those tools still require confirm=true."));
 
     tokenEdit = new QLineEdit(this);
     tokenEdit->setEchoMode(QLineEdit::Password);
@@ -68,13 +72,15 @@ McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(contex
     endpoint->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     QLabel *help = new QLabel(tr("The token is stored in this athlete's config/athlete-private.ini. "
-                                 "A client must send Authorization: Bearer and can read only this athlete. "
+                                 "A client must send Authorization: Bearer and is limited to this athlete. "
+                                 "Read only stays on unless you uncheck it. Write tools then require confirm=true and can only create notes/YYYY-MM-DD.md. "
                                  "Also enable API Web Services in Preferences. The listener host must stay on 127.0.0.1."), this);
     help->setWordWrap(true);
 
     QFormLayout *form = new QFormLayout();
     form->addRow("", help);
     form->addRow("", enabled);
+    form->addRow("", readOnly);
     form->addRow(tr("Bearer token"), tokenRow);
     form->addRow("", endpoint);
 
@@ -108,11 +114,13 @@ McpAthletePage::saveClicked()
     if (!problem.isEmpty()) {
         QMessageBox::warning(this, tr("MCP token"), problem);
         enabled->setChecked(appsettings->cvalue(athlete, GC_MCP_ENABLED, false).toBool());
+        readOnly->setChecked(appsettings->cvalue(athlete, GC_MCP_READONLY, true).toBool());
         tokenEdit->setText(appsettings->cvalue(athlete, GC_MCP_TOKEN, "").toString());
         return 0;
     }
 
     appsettings->setCValue(athlete, GC_MCP_ENABLED, turnOn);
+    appsettings->setCValue(athlete, GC_MCP_READONLY, readOnly->isChecked());
     appsettings->setCValue(athlete, GC_MCP_TOKEN, token);
     appsettings->syncQSettingsAllAthletes();
 

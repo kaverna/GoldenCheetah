@@ -48,7 +48,15 @@ McpService::loadGrants() const
 McpToolReply
 McpService::call(const QString &athlete, const QString &name, const QJsonObject &arguments)
 {
-    return mcpReadOnly(home.absolutePath(), athlete, name, arguments);
+    bool readOnly = true;
+    const QList<McpGrant> grants = loadGrants();
+    foreach (const McpGrant &grant, grants) {
+        if (grant.name == athlete) {
+            readOnly = grant.readOnly;
+            break;
+        }
+    }
+    return mcpDispatch(home.absolutePath(), athlete, name, arguments, readOnly);
 }
 
 QString

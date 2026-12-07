@@ -106,6 +106,7 @@
 // Per-athlete MCP. Stored in config/athlete-private.ini. There is no global token.
 #define GC_MCP_ENABLED                  "<athlete-private>mcp/enabled"
 #define GC_MCP_TOKEN                    "<athlete-private>mcp/token"
+#define GC_MCP_READONLY                 "<athlete-private>mcp/readonly"
 #define GC_EMBED_R                      "<system>embedR"
 #define GC_EMBED_PYTHON                 "<system>embedPython"
 

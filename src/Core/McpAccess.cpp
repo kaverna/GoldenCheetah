@@ -19,6 +19,7 @@
 #include "McpAccess.h"
 #include "McpKeys.h"
 
+#include <QDate>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -29,9 +30,17 @@
 #include <QUrl>
 #include <QUuid>
 
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 const int kMaxFileBytes = 1024 * 1024;
+const int kMaxNoteBytes = 64 * 1024;
 const int kMaxListEntries = 5000;
 const char *kProtocols[] = { "2025-03-26", "2025-06-18" };
 
@@ -43,7 +52,8 @@ QJsonObject stringProp(const char *description)
     return prop;
 }
 
-QJsonObject makeTool(const char *name, const char *description, const QJsonObject &properties, const QStringList &required)
+QJsonObject makeTool(const char *name, const char *description, const QJsonObject &properties, const QStringList &required,
+                     bool readOnlyTool = true, bool destructive = false, bool idempotent = true)
 {
     QJsonObject schema;
     schema.insert("type", QString("object"));
@@ -57,9 +67,9 @@ QJsonObject makeTool(const char *name, const char *description, const QJsonObjec
 
     QJsonObject annotations;
     annotations.insert("title", QString(name));
-    annotations.insert("readOnlyHint", true);
-    annotations.insert("destructiveHint", false);
-    annotations.insert("idempotentHint", true);
+    annotations.insert("readOnlyHint", readOnlyTool);
+    annotations.insert("destructiveHint", destructive);
+    annotations.insert("idempotentHint", idempotent);
     annotations.insert("openWorldHint", false);
 
     QJsonObject tool;
@@ -70,7 +80,20 @@ QJsonObject makeTool(const char *name, const char *description, const QJsonObjec
     return tool;
 }
 
-QJsonArray toolCatalog()
+QJsonObject noteProperties()
+{
+    QJsonObject confirm;
+    confirm.insert("type", QString("boolean"));
+    confirm.insert("description", QString("Must be JSON true. Any other value refuses the write."));
+
+    QJsonObject props;
+    props.insert("date", stringProp("Calendar date YYYY-MM-DD. The file is notes/<date>.md under this athlete only."));
+    props.insert("text", stringProp("Note text, UTF-8, at most 64 KiB."));
+    props.insert("confirm", confirm);
+    return props;
+}
+
+QJsonArray toolCatalog(bool readOnly)
 {
     QJsonArray tools;
 
@@ -106,16 +129,42 @@ QJsonArray toolCatalog()
         "List or read <group>measures.json for the authenticated athlete.",
         measureProps, QStringList()));
 
+    if (!readOnly) {
+        const QJsonObject props = noteProperties();
+        const QStringList required = QStringList() << "date" << "text" << "confirm";
+        tools.append(makeTool(
+            "gc_write_note",
+            "Create or replace notes/YYYY-MM-DD.md for the authenticated athlete. Requires confirm=true. Hidden while this athlete is read-only.",
+            props, required, false, true, true));
+        tools.append(makeTool(
+            "gc_append_note",
+            "Append UTF-8 text to notes/YYYY-MM-DD.md for the authenticated athlete. Requires confirm=true. Hidden while this athlete is read-only.",
+            props, required, false, false, false));
+    }
+
     return tools;
+}
+
+bool writeTool(const QString &name)
+{
+    return name == QLatin1String("gc_write_note") || name == QLatin1String("gc_append_note");
 }
 
 bool knownTool(const QString &name)
 {
-    const QJsonArray catalog = toolCatalog();
+    const QJsonArray catalog = toolCatalog(false);
     for (const QJsonValue &value : catalog) {
         if (value.toObject().value("name").toString() == name) return true;
     }
     return false;
+}
+
+bool grantIsReadOnly(const QList<McpGrant> &grants, const QString &athlete)
+{
+    foreach (const McpGrant &grant, grants) {
+        if (grant.name == athlete) return grant.readOnly;
+    }
+    return true;
 }
 
 QByteArray jsonBytes(const QJsonObject &object)
@@ -346,6 +395,172 @@ McpToolReply errorReply(const QString &message)
     return textReply(payload, true);
 }
 
+bool confirmAccepted(const QJsonObject &arguments, QString &error)
+{
+    if (!arguments.contains(QLatin1String("confirm")) || !arguments.value(QLatin1String("confirm")).isBool()
+        || !arguments.value(QLatin1String("confirm")).toBool()) {
+        error = QString("confirm=true is required");
+        return false;
+    }
+    return true;
+}
+
+bool validNoteDate(const QString &date)
+{
+    if (date.size() != 10) return false;
+    for (int i = 0; i < date.size(); ++i) {
+        const QChar c = date.at(i);
+        if (i == 4 || i == 7) {
+            if (c != QLatin1Char('-')) return false;
+        } else if (!c.isDigit()) {
+            return false;
+        }
+    }
+    return QDate::fromString(date, QString("yyyy-MM-dd")).isValid();
+}
+
+bool prepareNote(const QString &athleteDir, const QString &date, QString &notesCanon, QString &fileName, QString &error)
+{
+    if (!validNoteDate(date)) {
+        error = QString("invalid date");
+        return false;
+    }
+    fileName = date + QString(".md");
+    const QString athleteCanon = QDir(athleteDir).canonicalPath();
+    if (athleteCanon.isEmpty() || athleteCanon != athleteDir) {
+        error = QString("invalid path");
+        return false;
+    }
+    const QString notesPath = athleteCanon + "/notes";
+    QFileInfo notesInfo(notesPath);
+    if (notesInfo.isSymLink()) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (!notesInfo.exists()) {
+        if (!QDir(athleteCanon).mkdir(QString("notes"))) {
+            error = QString("write failed");
+            return false;
+        }
+        QFile::setPermissions(notesPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        notesInfo.setFile(notesPath);
+    }
+    if (notesInfo.isSymLink() || !notesInfo.isDir()) {
+        error = QString("invalid path");
+        return false;
+    }
+    notesCanon = notesInfo.canonicalFilePath();
+    if (notesCanon != notesPath) {
+        error = QString("invalid path");
+        return false;
+    }
+    const QString target = notesCanon + "/" + fileName;
+    QFileInfo fileInfo(target);
+    if (fileInfo.isSymLink() || (fileInfo.exists() && !fileInfo.isFile())) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (fileInfo.exists() && fileInfo.canonicalFilePath() != target) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (QFileInfo(target).dir().canonicalPath() != notesCanon || !target.startsWith(athleteCanon + "/notes/")) {
+        error = QString("invalid path");
+        return false;
+    }
+    return true;
+}
+
+bool writeNoteBytes(const QString &notesCanon, const QString &fileName, const QByteArray &bytes, bool append, QString &error)
+{
+    if (fileName.contains(QLatin1Char('/')) || fileName.contains(QLatin1Char('\\')) || fileName.contains(QLatin1String(".."))) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (!append && static_cast<qint64>(bytes.size()) > kMaxFileBytes) {
+        error = QString("file is larger than 1 MiB");
+        return false;
+    }
+#ifdef Q_OS_UNIX
+    const int dirfd = ::open(notesCanon.toUtf8().constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dirfd < 0) {
+        error = QString("invalid path");
+        return false;
+    }
+    int flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+    flags |= append ? O_APPEND : O_TRUNC;
+    const int fd = ::openat(dirfd, fileName.toUtf8().constData(), flags, 0600);
+    if (fd < 0) {
+        ::close(dirfd);
+        error = QString("invalid path");
+        return false;
+    }
+    if (append) {
+        struct stat st;
+        const qint64 add = static_cast<qint64>(bytes.size());
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            ::close(fd);
+            ::close(dirfd);
+            error = QString("invalid path");
+            return false;
+        }
+        const qint64 have = static_cast<qint64>(st.st_size);
+        if (have < 0 || have > kMaxFileBytes || have + add > kMaxFileBytes) {
+            ::close(fd);
+            ::close(dirfd);
+            error = QString("file is larger than 1 MiB");
+            return false;
+        }
+    }
+    qint64 off = 0;
+    const qint64 total = static_cast<qint64>(bytes.size());
+    while (off < total) {
+        const ssize_t n = ::write(fd, bytes.constData() + off, static_cast<size_t>(total - off));
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            ::close(fd);
+            ::close(dirfd);
+            error = QString("write failed");
+            return false;
+        }
+        off += n;
+    }
+    if (::fchmod(fd, 0600) != 0) {
+        ::close(fd);
+        ::close(dirfd);
+        error = QString("write failed");
+        return false;
+    }
+    const int closed = ::close(fd);
+    ::close(dirfd);
+    if (closed != 0) {
+        error = QString("write failed");
+        return false;
+    }
+    return true;
+#else
+    const QString target = notesCanon + "/" + fileName;
+    QFileInfo info(target);
+    if (info.isSymLink() || (info.exists() && !info.isFile())) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (append && info.exists()
+        && static_cast<qint64>(info.size()) + static_cast<qint64>(bytes.size()) > kMaxFileBytes) {
+        error = QString("file is larger than 1 MiB");
+        return false;
+    }
+    QFile file(target);
+    const QIODevice::OpenMode mode = QIODevice::WriteOnly | (append ? QIODevice::Append : QIODevice::Truncate);
+    if (!file.open(mode) || file.write(bytes) != bytes.size() || !file.flush()) {
+        error = QString("write failed");
+        return false;
+    }
+    QFile::setPermissions(target, QFile::ReadOwner | QFile::WriteOwner);
+    return true;
+#endif
+}
+
 void rememberSession(McpOutbound &out, const QString &sessionId, const QString &protocol)
 {
     out.session = sessionId.toUtf8();
@@ -392,6 +607,7 @@ McpGrant mcpMakeGrant(const QString &name, bool enabled, const QString &token)
     grant.name = name.trimmed();
     grant.enabled = enabled;
     grant.token = token.trimmed();
+    grant.readOnly = true;
     return grant;
 }
 
@@ -405,6 +621,13 @@ McpGrant mcpGrantFromIni(const QString &athleteName, const QString &iniPath)
     ini.setFallbacksEnabled(false);
     grant.enabled = ini.value(MCP_ATHLETE_ENABLED_KEY, false).toBool();
     grant.token = ini.value(MCP_ATHLETE_TOKEN_KEY).toString().trimmed();
+    grant.readOnly = true;
+    if (ini.contains(MCP_ATHLETE_READONLY_KEY)) {
+        const QString text = ini.value(MCP_ATHLETE_READONLY_KEY).toString().trimmed().toLower();
+        if (text == QLatin1String("false") || text == QLatin1String("0")
+            || text == QLatin1String("no") || text == QLatin1String("off"))
+            grant.readOnly = false;
+    }
     return grant;
 }
 
@@ -542,15 +765,29 @@ QString mcpCheckPathToken(const QString &value, const QString &label, bool requi
 QStringList mcpReadOnlyToolNames()
 {
     QStringList names;
-    const QJsonArray catalog = toolCatalog();
+    const QJsonArray catalog = toolCatalog(true);
     for (const QJsonValue &value : catalog)
         names.append(value.toObject().value("name").toString());
     return names;
 }
 
-McpToolReply mcpReadOnly(const QString &athletesRoot, const QString &athlete, const QString &name, const QJsonObject &arguments)
+QStringList mcpWriteToolNames()
+{
+    const QStringList reads = mcpReadOnlyToolNames();
+    QStringList names;
+    const QJsonArray catalog = toolCatalog(false);
+    for (const QJsonValue &value : catalog) {
+        const QString name = value.toObject().value("name").toString();
+        if (!reads.contains(name)) names.append(name);
+    }
+    return names;
+}
+
+McpToolReply mcpDispatch(const QString &athletesRoot, const QString &athlete, const QString &name,
+                         const QJsonObject &arguments, bool readOnly)
 {
     if (!knownTool(name)) return errorReply(QString("unknown tool"));
+    if (writeTool(name) && readOnly) return errorReply(QString("read only"));
 
     const QString mismatch = athleteMismatch(athlete, arguments);
     if (!mismatch.isEmpty()) return errorReply(mismatch);
@@ -571,7 +808,7 @@ McpToolReply mcpReadOnly(const QString &athletesRoot, const QString &athlete, co
     if (name == QLatin1String("gc_whoami")) {
         QJsonObject payload;
         payload.insert("athlete", athlete);
-        payload.insert("readOnly", true);
+        payload.insert("readOnly", readOnly);
         return textReply(payload, false);
     }
 
@@ -690,7 +927,36 @@ McpToolReply mcpReadOnly(const QString &athletesRoot, const QString &athlete, co
         return textReply(payload, false);
     }
 
+    if (writeTool(name)) {
+        const bool append = name == QLatin1String("gc_append_note");
+        const QString extra = unexpectedArgument(arguments, QStringList() << "athlete" << "date" << "text" << "confirm");
+        if (!extra.isEmpty()) return errorReply(extra);
+        QString date;
+        QString note;
+        if (!takeString(arguments, "date", true, date, error)) return errorReply(error);
+        if (!takeString(arguments, "text", true, note, error)) return errorReply(error);
+        if (!confirmAccepted(arguments, error)) return errorReply(error);
+        const QByteArray bytes = note.toUtf8();
+        if (static_cast<qint64>(bytes.size()) > kMaxNoteBytes) return errorReply(QString("note is larger than 64 KiB"));
+        QString notesCanon;
+        QString fileName;
+        if (!prepareNote(athleteDir, date, notesCanon, fileName, error)) return errorReply(error);
+        if (!writeNoteBytes(notesCanon, fileName, bytes, append, error)) return errorReply(error);
+        QJsonObject payload;
+        payload.insert("athlete", athlete);
+        payload.insert("file", fileName);
+        payload.insert("path", QString("notes/") + fileName);
+        payload.insert("bytes", static_cast<double>(bytes.size()));
+        payload.insert("append", append);
+        return textReply(payload, false);
+    }
+
     return errorReply(QString("unknown tool"));
+}
+
+McpToolReply mcpReadOnly(const QString &athletesRoot, const QString &athlete, const QString &name, const QJsonObject &arguments)
+{
+    return mcpDispatch(athletesRoot, athlete, name, arguments, true);
 }
 
 void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTable &sessions,
@@ -826,7 +1092,10 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
         result.insert("protocolVersion", protocol);
         result.insert("capabilities", capabilities);
         result.insert("serverInfo", serverInfo);
-        result.insert("instructions", QString("Read-only. The bearer token selects one athlete. Tools cannot read another athlete."));
+        const bool readOnly = grantIsReadOnly(grants, auth.athlete);
+        result.insert("instructions", readOnly
+            ? QString("Read-only. The bearer token selects one athlete. Tools cannot read another athlete.")
+            : QString("Writes are enabled for this athlete. Write tools require confirm=true and only create notes/YYYY-MM-DD.md. Tools cannot touch another athlete."));
         fillJson(out, 200, "OK", rpcResult(id, result), false);
         rememberSession(out, sessionId, protocol);
         return;
@@ -862,7 +1131,7 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
 
     if (method == QLatin1String("tools/list")) {
         QJsonObject result;
-        result.insert("tools", toolCatalog());
+        result.insert("tools", toolCatalog(grantIsReadOnly(grants, auth.athlete)));
         fillJson(out, 200, "OK", rpcResult(id, result), false);
         rememberSession(out, sessionHeader, session.protocol);
         return;
@@ -884,8 +1153,10 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
             }
             arguments = params.value("arguments").toObject();
         }
+        const bool readOnly = grantIsReadOnly(grants, auth.athlete);
         McpToolReply reply;
         if (!knownTool(toolName)) reply = errorReply(QString("unknown tool"));
+        else if (readOnly && writeTool(toolName)) reply = errorReply(QString("read only"));
         else if (!tools) reply = errorReply(QString("read tools are unavailable"));
         else reply = tools->call(auth.athlete, toolName, arguments);
 

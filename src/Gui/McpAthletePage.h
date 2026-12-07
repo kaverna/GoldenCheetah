@@ -43,6 +43,7 @@ class McpAthletePage : public QWidget
     private:
         Context *context;
         QCheckBox *enabled;
+        QCheckBox *readOnly;
         QLineEdit *tokenEdit;
         QLabel *endpoint;
 };
