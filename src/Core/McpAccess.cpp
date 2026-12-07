@@ -29,9 +29,17 @@
 #include <QUrl>
 #include <QUuid>
 
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 const int kMaxFileBytes = 1024 * 1024;
+const int kMaxSnippetBytes = 64 * 1024;
 const int kMaxListEntries = 5000;
 const char *kProtocols[] = { "2025-03-26", "2025-06-18" };
 
@@ -71,10 +79,21 @@ QJsonObject makeTool(const char *name, const char *description, const QJsonObjec
     return tool;
 }
 
+QJsonObject snippetWriteProperties()
+{
+    QJsonObject confirm;
+    confirm.insert("type", QString("boolean"));
+    confirm.insert("description", QString("Must be JSON true. Any other value refuses the write."));
+
+    QJsonObject props;
+    props.insert("filename", stringProp("File name in the athlete's snippets folder. No directories."));
+    props.insert("text", stringProp("Snippet text, UTF-8, at most 64 KiB per call."));
+    props.insert("confirm", confirm);
+    return props;
+}
+
 QJsonArray toolCatalog(bool readOnly)
 {
-    // The flag is stored for a later write surface. This build publishes no write tools.
-    Q_UNUSED(readOnly);
     QJsonArray tools;
 
     tools.append(makeTool(
@@ -109,7 +128,25 @@ QJsonArray toolCatalog(bool readOnly)
         "List or read <group>measures.json for the authenticated athlete.",
         measureProps, QStringList()));
 
+    if (!readOnly) {
+        const QJsonObject props = snippetWriteProperties();
+        const QStringList required = QStringList() << "filename" << "text" << "confirm";
+        tools.append(makeTool(
+            "gc_write_snippet",
+            "Create or replace a file under snippets/ for the authenticated athlete. Requires confirm=true. Hidden while this athlete is read-only.",
+            props, required, false, true, true));
+        tools.append(makeTool(
+            "gc_append_snippet",
+            "Append UTF-8 text to a file under snippets/ for the authenticated athlete. Requires confirm=true. Hidden while this athlete is read-only.",
+            props, required, false, false, false));
+    }
+
     return tools;
+}
+
+bool writeTool(const QString &name)
+{
+    return name == QLatin1String("gc_write_snippet") || name == QLatin1String("gc_append_snippet");
 }
 
 bool knownTool(const QString &name)
@@ -357,6 +394,158 @@ McpToolReply errorReply(const QString &message)
     return textReply(payload, true);
 }
 
+bool confirmAccepted(const QJsonObject &arguments, QString &error)
+{
+    if (!arguments.contains(QLatin1String("confirm")) || !arguments.value(QLatin1String("confirm")).isBool()
+        || !arguments.value(QLatin1String("confirm")).toBool()) {
+        error = QString("confirm=true is required");
+        return false;
+    }
+    return true;
+}
+
+bool prepareSnippet(const QString &athleteDir, const QString &filename, QString &snippetsCanon, QString &error)
+{
+    if (!mcpCheckPathToken(filename, QString("filename"), true).isEmpty()) {
+        error = QString("invalid filename");
+        return false;
+    }
+    const QString athleteCanon = QDir(athleteDir).canonicalPath();
+    if (athleteCanon.isEmpty() || athleteCanon != athleteDir) {
+        error = QString("invalid path");
+        return false;
+    }
+    const QString snippetsPath = athleteCanon + "/snippets";
+    QFileInfo snippetsInfo(snippetsPath);
+    if (snippetsInfo.isSymLink()) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (!snippetsInfo.exists()) {
+        if (!QDir(athleteCanon).mkdir(QString("snippets"))) {
+            error = QString("write failed");
+            return false;
+        }
+        QFile::setPermissions(snippetsPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        snippetsInfo.setFile(snippetsPath);
+    }
+    if (snippetsInfo.isSymLink() || !snippetsInfo.isDir()) {
+        error = QString("invalid path");
+        return false;
+    }
+    snippetsCanon = snippetsInfo.canonicalFilePath();
+    if (snippetsCanon != snippetsPath) {
+        error = QString("invalid path");
+        return false;
+    }
+    const QString target = snippetsCanon + "/" + filename;
+    QFileInfo fileInfo(target);
+    if (fileInfo.isSymLink() || (fileInfo.exists() && !fileInfo.isFile())) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (fileInfo.exists() && fileInfo.canonicalFilePath() != target) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (QFileInfo(target).dir().canonicalPath() != snippetsCanon
+        || !target.startsWith(athleteCanon + "/snippets/")) {
+        error = QString("invalid path");
+        return false;
+    }
+    return true;
+}
+
+bool writeSnippetBytes(const QString &snippetsCanon, const QString &fileName, const QByteArray &bytes, bool append, QString &error)
+{
+    if (fileName.contains(QLatin1Char('/')) || fileName.contains(QLatin1Char('\\')) || fileName.contains(QLatin1String(".."))) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (!append && static_cast<qint64>(bytes.size()) > kMaxFileBytes) {
+        error = QString("file is larger than 1 MiB");
+        return false;
+    }
+#ifdef Q_OS_UNIX
+    const int dirfd = ::open(snippetsCanon.toUtf8().constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dirfd < 0) {
+        error = QString("invalid path");
+        return false;
+    }
+    int flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+    flags |= append ? O_APPEND : O_TRUNC;
+    const int fd = ::openat(dirfd, fileName.toUtf8().constData(), flags, 0600);
+    if (fd < 0) {
+        ::close(dirfd);
+        error = QString("invalid path");
+        return false;
+    }
+    if (append) {
+        struct stat st;
+        const qint64 add = static_cast<qint64>(bytes.size());
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            ::close(fd);
+            ::close(dirfd);
+            error = QString("invalid path");
+            return false;
+        }
+        const qint64 have = static_cast<qint64>(st.st_size);
+        if (have < 0 || have > kMaxFileBytes || have + add > kMaxFileBytes) {
+            ::close(fd);
+            ::close(dirfd);
+            error = QString("file is larger than 1 MiB");
+            return false;
+        }
+    }
+    qint64 off = 0;
+    const qint64 total = static_cast<qint64>(bytes.size());
+    while (off < total) {
+        const ssize_t n = ::write(fd, bytes.constData() + off, static_cast<size_t>(total - off));
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            ::close(fd);
+            ::close(dirfd);
+            error = QString("write failed");
+            return false;
+        }
+        off += n;
+    }
+    if (::fchmod(fd, 0600) != 0) {
+        ::close(fd);
+        ::close(dirfd);
+        error = QString("write failed");
+        return false;
+    }
+    const int closed = ::close(fd);
+    ::close(dirfd);
+    if (closed != 0) {
+        error = QString("write failed");
+        return false;
+    }
+    return true;
+#else
+    const QString target = snippetsCanon + "/" + fileName;
+    QFileInfo info(target);
+    if (info.isSymLink() || (info.exists() && !info.isFile())) {
+        error = QString("invalid path");
+        return false;
+    }
+    if (append && info.exists()
+        && static_cast<qint64>(info.size()) + static_cast<qint64>(bytes.size()) > kMaxFileBytes) {
+        error = QString("file is larger than 1 MiB");
+        return false;
+    }
+    QFile file(target);
+    const QIODevice::OpenMode mode = QIODevice::WriteOnly | (append ? QIODevice::Append : QIODevice::Truncate);
+    if (!file.open(mode) || file.write(bytes) != bytes.size() || !file.flush()) {
+        error = QString("write failed");
+        return false;
+    }
+    QFile::setPermissions(target, QFile::ReadOwner | QFile::WriteOwner);
+    return true;
+#endif
+}
+
 void rememberSession(McpOutbound &out, const QString &sessionId, const QString &protocol)
 {
     out.session = sessionId.toUtf8();
@@ -584,6 +773,7 @@ McpToolReply mcpDispatch(const QString &athletesRoot, const QString &athlete, co
                          const QJsonObject &arguments, bool readOnly)
 {
     if (!knownTool(name)) return errorReply(QString("unknown tool"));
+    if (writeTool(name) && readOnly) return errorReply(QString("read only"));
 
     const QString mismatch = athleteMismatch(athlete, arguments);
     if (!mismatch.isEmpty()) return errorReply(mismatch);
@@ -720,6 +910,29 @@ McpToolReply mcpDispatch(const QString &athletesRoot, const QString &athlete, co
         payload.insert("athlete", athlete);
         payload.insert("file", fileName);
         payload.insert("text", text);
+        return textReply(payload, false);
+    }
+
+    if (writeTool(name)) {
+        const bool append = name == QLatin1String("gc_append_snippet");
+        const QString extra = unexpectedArgument(arguments, QStringList() << "athlete" << "filename" << "text" << "confirm");
+        if (!extra.isEmpty()) return errorReply(extra);
+        QString filename;
+        QString note;
+        if (!takeString(arguments, "filename", true, filename, error)) return errorReply(error);
+        if (!takeString(arguments, "text", true, note, error)) return errorReply(error);
+        if (!confirmAccepted(arguments, error)) return errorReply(error);
+        const QByteArray bytes = note.toUtf8();
+        if (static_cast<qint64>(bytes.size()) > kMaxSnippetBytes) return errorReply(QString("snippet is larger than 64 KiB"));
+        QString snippetsCanon;
+        if (!prepareSnippet(athleteDir, filename, snippetsCanon, error)) return errorReply(error);
+        if (!writeSnippetBytes(snippetsCanon, filename, bytes, append, error)) return errorReply(error);
+        QJsonObject payload;
+        payload.insert("athlete", athlete);
+        payload.insert("file", filename);
+        payload.insert("path", QString("snippets/") + filename);
+        payload.insert("bytes", static_cast<double>(bytes.size()));
+        payload.insert("append", append);
         return textReply(payload, false);
     }
 
@@ -867,7 +1080,7 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
         const bool readOnly = grantIsReadOnly(grants, auth.athlete);
         result.insert("instructions", readOnly
             ? QString("Read-only. The bearer token selects one athlete. Tools cannot read another athlete.")
-            : QString("No write tools are published. The bearer token selects one athlete. Tools cannot read another athlete."));
+            : QString("Writes are enabled for this athlete. Write tools require confirm=true and only create snippets/<filename>. Tools cannot touch another athlete."));
         fillJson(out, 200, "OK", rpcResult(id, result), false);
         rememberSession(out, sessionId, protocol);
         return;
@@ -925,8 +1138,10 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
             }
             arguments = params.value("arguments").toObject();
         }
+        const bool readOnly = grantIsReadOnly(grants, auth.athlete);
         McpToolReply reply;
         if (!knownTool(toolName)) reply = errorReply(QString("unknown tool"));
+        else if (readOnly && writeTool(toolName)) reply = errorReply(QString("read only"));
         else if (!tools) reply = errorReply(QString("read tools are unavailable"));
         else reply = tools->call(auth.athlete, toolName, arguments);
 

@@ -83,7 +83,8 @@ class TestMcp : public QObject
         void readOnlyCatalog();
         void defaultReadOnly();
         void readOnlyBlocksWriteTools();
-        void unlockedPublishesNoWriteTools();
+        void writeToolsListedWhenUnlocked();
+        void writeSnippetConfirmAndScope();
 };
 
 void TestMcp::tokensEqual()
@@ -888,9 +889,13 @@ void TestMcp::readOnlyCatalog()
     QVERIFY(!names.contains("gc_save_workout"));
     QVERIFY(!names.contains("gc_create_workout_draft"));
     QVERIFY(!names.contains("gc_delete_workout"));
+    QVERIFY(!names.contains("gc_write_snippet"));
+    QVERIFY(!names.contains("gc_append_snippet"));
     QVERIFY(!names.contains("gc_write_note"));
     QVERIFY(!names.contains("gc_append_note"));
-    QVERIFY(mcpWriteToolNames().isEmpty());
+    QCOMPARE(mcpWriteToolNames().size(), 2);
+    QVERIFY(mcpWriteToolNames().contains("gc_write_snippet"));
+    QVERIFY(mcpWriteToolNames().contains("gc_append_snippet"));
 
     QList<McpGrant> grants;
     grants << mcpMakeGrant("Ann", true, kTokenA);
@@ -977,12 +982,11 @@ void TestMcp::defaultReadOnly()
     }
 }
 
-static QJsonObject writeProbe(const char *date, const char *text)
+static QJsonObject snippetArgs(const char *filename, const char *text)
 {
     QJsonObject args;
-    args.insert("date", QString(date));
+    args.insert("filename", QString(filename));
     args.insert("text", QString(text));
-    args.insert("confirm", true);
     return args;
 }
 
@@ -993,8 +997,6 @@ void TestMcp::readOnlyBlocksWriteTools()
     QDir root(dir.path());
     QVERIFY(makeAthlete(root, "Ann"));
     QVERIFY(makeAthlete(root, "Zoe"));
-    const QString ride = root.filePath("Ann/activities/ride.json");
-    QVERIFY(writeBytes(ride, "RIDE\n"));
 
     QList<McpGrant> grants;
     grants << mcpMakeGrant("Ann", true, kTokenA);
@@ -1006,7 +1008,7 @@ void TestMcp::readOnlyBlocksWriteTools()
     handleMcp(post(QByteArray("Bearer ") + kTokenA, initBody()), grants, sessions, &sink, "test", init);
     QCOMPARE(init.status, 200);
     QVERIFY(init.body.contains("Read-only."));
-    QVERIFY(!QString::fromUtf8(init.body).contains("notes/"));
+    QVERIFY(!QString::fromUtf8(init.body).contains("snippets/"));
     const QByteArray session = init.session;
 
     McpOutbound out;
@@ -1017,37 +1019,94 @@ void TestMcp::readOnlyBlocksWriteTools()
     const QJsonArray tools = bodyObject(out).value("result").toObject().value("tools").toArray();
     QCOMPARE(tools.size(), 5);
     const QString listed = QString::fromUtf8(out.body);
-    QVERIFY(!listed.contains("gc_write_note"));
-    QVERIFY(!listed.contains("gc_append_note"));
-    QVERIFY(!listed.contains("notes/"));
+    QVERIFY(!listed.contains("gc_write_snippet"));
+    QVERIFY(!listed.contains("gc_append_snippet"));
+    QVERIFY(!listed.contains("snippets/"));
 
-    const QJsonObject args = writeProbe("2026-12-07", "secret note");
+    QJsonObject args = snippetArgs("agent.md", "secret note");
+    args.insert("confirm", true);
     const int before = sink.calls;
-    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_note", args, 3), session, "2025-06-18"),
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_snippet", args, 3), session, "2025-06-18"),
               grants, sessions, &sink, "test", out);
     QCOMPARE(sink.calls, before);
     QVERIFY(bodyObject(out).value("result").toObject().value("isError").toBool());
-    QVERIFY(toolText(out).contains("unknown tool"));
+    QVERIFY(toolText(out).contains("read only"));
+    QVERIFY(!QFile::exists(root.filePath("Ann/snippets/agent.md")));
+    QVERIFY(!QFile::exists(root.filePath("Zoe/snippets/agent.md")));
 
-    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_append_note", args, 4), session, "2025-06-18"),
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_append_snippet", args, 4), session, "2025-06-18"),
               grants, sessions, &sink, "test", out);
     QCOMPARE(sink.calls, before);
-    QVERIFY(toolText(out).contains("unknown tool"));
+    QVERIFY(toolText(out).contains("read only"));
 
-    const McpToolReply direct = mcpReadOnly(dir.path(), "Ann", "gc_write_note", args);
+    const McpToolReply direct = mcpReadOnly(dir.path(), "Ann", "gc_write_snippet", args);
     QVERIFY(direct.isError);
-    QVERIFY(direct.text.contains("unknown tool"));
+    QVERIFY(direct.text.contains("read only"));
+    QVERIFY(!QFile::exists(root.filePath("Ann/snippets/agent.md")));
 
-    const McpToolReply dispatched = mcpDispatch(dir.path(), "Ann", "gc_append_note", args, true);
+    const McpToolReply dispatched = mcpDispatch(dir.path(), "Ann", "gc_append_snippet", args, true);
     QVERIFY(dispatched.isError);
-    QVERIFY(dispatched.text.contains("unknown tool"));
-
-    QVERIFY(!QFile::exists(root.filePath("Ann/notes")));
-    QVERIFY(!QFile::exists(root.filePath("Zoe/notes")));
-    QCOMPARE(readFile(ride), QString("RIDE\n"));
+    QVERIFY(dispatched.text.contains("read only"));
 }
 
-void TestMcp::unlockedPublishesNoWriteTools()
+void TestMcp::writeToolsListedWhenUnlocked()
+{
+    QList<McpGrant> grants;
+    McpGrant ann = mcpMakeGrant("Ann", true, kTokenA);
+    ann.readOnly = false;
+    grants << ann;
+
+    McpSessionTable sessions;
+    RecordingSink sink;
+    sink.readOnly = false;
+    McpOutbound init;
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, initBody()), grants, sessions, &sink, "test", init);
+    QCOMPARE(init.status, 200);
+    QVERIFY(init.body.contains("confirm=true"));
+    QVERIFY(init.body.contains("snippets/"));
+    QVERIFY(!QString::fromUtf8(init.body).contains("Read-only."));
+    QVERIFY(!QString::fromUtf8(init.body).contains("notes/"));
+
+    McpOutbound out;
+    handleMcp(post(QByteArray("Bearer ") + kTokenA,
+                   "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
+                   init.session, "2025-06-18"),
+              grants, sessions, &sink, "test", out);
+    const QJsonArray tools = bodyObject(out).value("result").toObject().value("tools").toArray();
+    QCOMPARE(tools.size(), 7);
+    bool sawWrite = false;
+    bool sawAppend = false;
+    for (const QJsonValue &value : tools) {
+        const QJsonObject tool = value.toObject();
+        const QString name = tool.value("name").toString();
+        const QJsonObject annotations = tool.value("annotations").toObject();
+        if (name == QLatin1String("gc_write_snippet") || name == QLatin1String("gc_append_snippet")) {
+            QVERIFY(!annotations.value("readOnlyHint").toBool());
+            if (name == QLatin1String("gc_write_snippet")) {
+                sawWrite = true;
+                QVERIFY(annotations.value("destructiveHint").toBool());
+                QVERIFY(annotations.value("idempotentHint").toBool());
+            } else {
+                sawAppend = true;
+                QVERIFY(!annotations.value("destructiveHint").toBool());
+                QVERIFY(!annotations.value("idempotentHint").toBool());
+            }
+        } else {
+            QVERIFY(annotations.value("readOnlyHint").toBool());
+            QVERIFY(!annotations.value("destructiveHint").toBool());
+        }
+    }
+    QVERIFY(sawWrite);
+    QVERIFY(sawAppend);
+
+    handleMcp(post(QByteArray("Bearer ") + kTokenA,
+                   "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"gc_whoami\",\"arguments\":{}}}",
+                   init.session, "2025-06-18"),
+              grants, sessions, &sink, "test", out);
+    QVERIFY(toolText(out).contains("\"readOnly\":false"));
+}
+
+void TestMcp::writeSnippetConfirmAndScope()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -1069,68 +1128,131 @@ void TestMcp::unlockedPublishesNoWriteTools()
     RecordingSink sink;
     sink.root = dir.path();
     sink.readOnly = false;
-    McpOutbound init;
-    handleMcp(post(QByteArray("Bearer ") + kTokenA, initBody()), grants, sessions, &sink, "test", init);
-    QCOMPARE(init.status, 200);
-    QVERIFY(init.body.contains("No write tools are published."));
-    QVERIFY(!QString::fromUtf8(init.body).contains("Read-only."));
-    QVERIFY(!QString::fromUtf8(init.body).contains("notes/"));
-    QVERIFY(!QString::fromUtf8(init.body).contains("confirm=true"));
+    const QByteArray annSession = openSession(grants, sessions, &sink, kTokenA);
+    const QByteArray zoeSession = openSession(grants, sessions, &sink, kTokenB);
+    QVERIFY(!annSession.isEmpty());
+    QVERIFY(!zoeSession.isEmpty());
 
+    const QString annSnippet = root.filePath("Ann/snippets/agent.md");
+    const QString zoeSnippet = root.filePath("Zoe/snippets/agent.md");
     McpOutbound out;
-    handleMcp(post(QByteArray("Bearer ") + kTokenA,
-                   "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
-                   init.session, "2025-06-18"),
-              grants, sessions, &sink, "test", out);
-    const QJsonArray tools = bodyObject(out).value("result").toObject().value("tools").toArray();
-    QCOMPARE(tools.size(), 5);
-    QCOMPARE(mcpWriteToolNames().size(), 0);
-    for (const QJsonValue &value : tools) {
-        const QJsonObject tool = value.toObject();
-        const QString name = tool.value("name").toString();
-        QVERIFY(name != QLatin1String("gc_write_note"));
-        QVERIFY(name != QLatin1String("gc_append_note"));
-        const QJsonObject annotations = tool.value("annotations").toObject();
-        QVERIFY(annotations.value("readOnlyHint").toBool());
-        QVERIFY(!annotations.value("destructiveHint").toBool());
-    }
-    QVERIFY(!QString::fromUtf8(out.body).contains("notes/"));
 
-    const int beforeWhoami = sink.calls;
-    handleMcp(post(QByteArray("Bearer ") + kTokenA,
-                   "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"gc_whoami\",\"arguments\":{}}}",
-                   init.session, "2025-06-18"),
+    QJsonObject missing = snippetArgs("agent.md", "ann-note\n");
+    const int callsBefore = sink.calls;
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_snippet", missing, 3), annSession, "2025-06-18"),
               grants, sessions, &sink, "test", out);
-    QCOMPARE(sink.calls, beforeWhoami + 1);
-    QVERIFY(toolText(out).contains("\"readOnly\":false"));
-    QVERIFY(!bodyObject(out).value("result").toObject().value("isError").toBool());
-
-    QJsonObject args = writeProbe("2026-12-07", "should-not-land");
-    args.insert("athlete", QString("Zoe"));
-    const int beforeWrite = sink.calls;
-    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_note", args, 4), init.session, "2025-06-18"),
-              grants, sessions, &sink, "test", out);
-    QCOMPARE(sink.calls, beforeWrite);
+    QCOMPARE(sink.calls, callsBefore + 1);
     QVERIFY(bodyObject(out).value("result").toObject().value("isError").toBool());
-    QVERIFY(toolText(out).contains("unknown tool"));
+    QVERIFY(toolText(out).contains("confirm=true is required"));
+    QVERIFY(!QFile::exists(annSnippet));
 
-    QJsonObject slashed = writeProbe("2026-12-07/../../Zoe/activities/zoe.json", "PWNED");
-    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_append_note", slashed, 5), init.session, "2025-06-18"),
+    QJsonObject denied = missing;
+    denied.insert("confirm", false);
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_snippet", denied, 4), annSession, "2025-06-18"),
               grants, sessions, &sink, "test", out);
-    QCOMPARE(sink.calls, beforeWrite);
-    QVERIFY(toolText(out).contains("unknown tool"));
+    QVERIFY(toolText(out).contains("confirm=true is required"));
+    QVERIFY(!QFile::exists(annSnippet));
 
-    const McpToolReply dispatched = mcpDispatch(dir.path(), "Ann", "gc_write_note", args, false);
-    QVERIFY(dispatched.isError);
-    QVERIFY(dispatched.text.contains("unknown tool"));
-    const McpToolReply appended = mcpDispatch(dir.path(), "Zoe", "gc_append_note", slashed, false);
-    QVERIFY(appended.isError);
-    QVERIFY(appended.text.contains("unknown tool"));
+    QJsonObject asString = missing;
+    asString.insert("confirm", QString("true"));
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_snippet", asString, 5), annSession, "2025-06-18"),
+              grants, sessions, &sink, "test", out);
+    QVERIFY(toolText(out).contains("confirm=true is required"));
+    QVERIFY(!QFile::exists(annSnippet));
 
+    QJsonObject ok = missing;
+    ok.insert("confirm", true);
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_snippet", ok, 6), annSession, "2025-06-18"),
+              grants, sessions, &sink, "test", out);
+    QVERIFY(!bodyObject(out).value("result").toObject().value("isError").toBool());
+    QCOMPARE(readFile(annSnippet), QString("ann-note\n"));
+    QVERIFY(!QFile::exists(zoeSnippet));
+    QCOMPARE(sink.seenAthlete, QString("Ann"));
+
+    QJsonObject extra = ok;
+    extra.insert("text", QString("more\n"));
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_append_snippet", extra, 7), annSession, "2025-06-18"),
+              grants, sessions, &sink, "test", out);
+    QVERIFY(!bodyObject(out).value("result").toObject().value("isError").toBool());
+    QCOMPARE(readFile(annSnippet), QString("ann-note\nmore\n"));
+
+    QJsonObject replaced = ok;
+    replaced.insert("text", QString("replaced\n"));
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_snippet", replaced, 8), annSession, "2025-06-18"),
+              grants, sessions, &sink, "test", out);
+    QCOMPARE(readFile(annSnippet), QString("replaced\n"));
+
+    QJsonObject other = ok;
+    other.insert("athlete", QString("Zoe"));
+    other.insert("text", QString("should-not-land"));
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, callTool("gc_write_snippet", other, 9), annSession, "2025-06-18"),
+              grants, sessions, &sink, "test", out);
+    QVERIFY(toolText(out).contains("token is bound to a different athlete"));
+    QCOMPARE(readFile(annSnippet), QString("replaced\n"));
+    QVERIFY(!QFile::exists(zoeSnippet));
+
+    QJsonObject badName = ok;
+    badName.insert("filename", QString("../Zoe"));
+    badName.insert("text", QString("escaped"));
+    const McpToolReply escaped = mcpDispatch(dir.path(), "Ann", "gc_write_snippet", badName, false);
+    QVERIFY(escaped.isError);
+    QVERIFY(escaped.text.contains("invalid filename"));
+    QVERIFY(!QFile::exists(root.filePath("Zoe/snippets/../Zoe")));
+    QCOMPARE(readFile(annSnippet), QString("replaced\n"));
+
+    QJsonObject slashed = ok;
+    slashed.insert("filename", QString("agent.md/../../Zoe/activities/zoe.json"));
+    const McpToolReply slashedReply = mcpDispatch(dir.path(), "Ann", "gc_write_snippet", slashed, false);
+    QVERIFY(slashedReply.isError);
+    QVERIFY(slashedReply.text.contains("invalid filename"));
+    QCOMPARE(readFile(root.filePath("Zoe/activities/zoe.json")), QString("ZOE\n"));
+
+    QJsonObject zoeWrite = snippetArgs("zoe.md", "zoe-note\n");
+    zoeWrite.insert("confirm", true);
+    handleMcp(post(QByteArray("Bearer ") + kTokenB, callTool("gc_write_snippet", zoeWrite, 10), zoeSession, "2025-06-18"),
+              grants, sessions, &sink, "test", out);
+    QVERIFY(!bodyObject(out).value("result").toObject().value("isError").toBool());
+    QCOMPARE(sink.seenAthlete, QString("Zoe"));
+    QCOMPARE(readFile(root.filePath("Zoe/snippets/zoe.md")), QString("zoe-note\n"));
+    QCOMPARE(readFile(annSnippet), QString("replaced\n"));
+    QVERIFY(!readFile(annSnippet).contains("zoe-note"));
+
+    QJsonObject tooLong = ok;
+    tooLong.insert("text", QString(64 * 1024 + 1, QLatin1Char('a')));
+    const McpToolReply huge = mcpDispatch(dir.path(), "Ann", "gc_write_snippet", tooLong, false);
+    QVERIFY(huge.isError);
+    QVERIFY(huge.text.contains("64 KiB"));
+    QCOMPARE(readFile(annSnippet), QString("replaced\n"));
+
+    QDir annSnippets(root.filePath("Ann/snippets"));
+    QVERIFY(annSnippets.removeRecursively());
+    QVERIFY(root.mkpath("Zoe/snippets"));
+    QVERIFY(writeBytes(root.filePath("Zoe/snippets/marker.txt"), "ZOE-MARKER\n"));
+    QVERIFY(QFile::link(root.filePath("Zoe/snippets"), root.filePath("Ann/snippets")));
+    QJsonObject pwn = ok;
+    pwn.insert("text", QString("PWNED"));
+    const McpToolReply viaLink = mcpDispatch(dir.path(), "Ann", "gc_write_snippet", pwn, false);
+    QVERIFY(viaLink.isError);
+    QVERIFY(viaLink.text.contains("invalid path"));
+    QVERIFY(!QFile::exists(root.filePath("Zoe/snippets/agent.md")));
+    QCOMPARE(readFile(root.filePath("Zoe/snippets/marker.txt")), QString("ZOE-MARKER\n"));
+
+    QVERIFY(QFile::remove(root.filePath("Ann/snippets")));
+    QVERIFY(root.mkpath("Ann/snippets"));
+    QVERIFY(writeBytes(root.filePath("Zoe/secret.md"), "ZOE-SECRET\n"));
+    QVERIFY(QFile::link(root.filePath("Zoe/secret.md"), root.filePath("Ann/snippets/agent.md")));
+    const McpToolReply viaFile = mcpDispatch(dir.path(), "Ann", "gc_write_snippet", pwn, false);
+    QVERIFY(viaFile.isError);
+    QVERIFY(viaFile.text.contains("invalid path"));
+    QCOMPARE(readFile(root.filePath("Zoe/secret.md")), QString("ZOE-SECRET\n"));
+
+    const McpToolReply badAthlete = mcpDispatch(dir.path(), "../Zoe", "gc_write_snippet", ok, false);
+    QVERIFY(badAthlete.isError);
+    QVERIFY(badAthlete.text.contains("invalid athlete"));
+    QCOMPARE(readFile(root.filePath("Zoe/secret.md")), QString("ZOE-SECRET\n"));
+    QCOMPARE(readFile(ride), QString("RIDE\n"));
     QVERIFY(!QFile::exists(root.filePath("Ann/notes")));
     QVERIFY(!QFile::exists(root.filePath("Zoe/notes")));
-    QCOMPARE(readFile(ride), QString("RIDE\n"));
-    QCOMPARE(readFile(root.filePath("Zoe/activities/zoe.json")), QString("ZOE\n"));
 }
 
 QTEST_GUILESS_MAIN(TestMcp)

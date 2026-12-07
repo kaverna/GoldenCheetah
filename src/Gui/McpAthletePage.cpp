@@ -49,7 +49,7 @@ McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(contex
 
     readOnly = new QCheckBox(tr("Read only"), this);
     readOnly->setChecked(appsettings->cvalue(athlete, GC_MCP_READONLY, true).toBool());
-    readOnly->setToolTip(tr("Checked by default. Saved for a future write gate. This build publishes only read tools."));
+    readOnly->setToolTip(tr("Checked by default. Uncheck to publish gc_write_snippet and gc_append_snippet for this athlete. Those tools still require confirm=true."));
 
     tokenEdit = new QLineEdit(this);
     tokenEdit->setEchoMode(QLineEdit::Password);
@@ -75,8 +75,9 @@ McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(contex
                                  "A client must send Authorization: Bearer and can access only this athlete. "
                                  "MCP listens on its own loopback port (default http://127.0.0.1:12022/mcp), "
                                  "separate from the REST API on 12021. "
-                                 "Read only stays on unless you uncheck it. The flag is saved for a later write surface. "
-                                 "No write tools are available in this build."), this);
+                                 "Leave Read only checked for the five read tools. Uncheck it to also publish "
+                                 "gc_write_snippet and gc_append_snippet, which write only under this athlete's "
+                                 "snippets/ folder and require confirm=true on every call."), this);
     help->setWordWrap(true);
 
     QFormLayout *form = new QFormLayout();
