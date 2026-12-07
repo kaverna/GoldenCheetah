@@ -25,21 +25,22 @@
 
 class QSettings;
 
-// Streamable HTTP MCP endpoint (POST /mcp) on the shared localhost listener.
-// Each athlete opts in with their own bearer token. A token can read only
-// that athlete. mcp/readonly is stored (default true) for a future write
-// gate. No write tools are published. GET (SSE) is not implemented. The
-// REST API is everything except /mcp and is unchanged.
+// Streamable HTTP MCP endpoint (POST /mcp) on its own loopback listener
+// (mcpserver.ini, default 127.0.0.1:12022). The REST API stays on
+// httpserver.ini and is not handled here. Each athlete opts in with their
+// own bearer token; a token can access only that athlete. mcp/readonly is
+// stored (default true) for a future write gate. No write tools are
+// published. GET (SSE) is not implemented.
 class McpService : public HttpRequestHandler, public McpToolSink
 {
 
     public:
 
-        McpService(QDir home, QSettings *httpSettings, QObject *parent=NULL);
+        McpService(QDir home, QSettings *mcpSettings, QObject *parent=NULL);
 
         void service(HttpRequest &request, HttpResponse &response);
         McpToolReply call(const QString &athlete, const QString &name, const QJsonObject &arguments);
-        // Empty when httpserver.ini does not bind a loopback address.
+        // Empty when mcpserver.ini does not bind a loopback address.
         static QString localUrl(const QString &iniPath);
 
     private:

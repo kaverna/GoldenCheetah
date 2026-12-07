@@ -284,7 +284,7 @@ GeneralPage::GeneralPage(Context *context) : context(context)
 #endif
 #ifdef GC_WANT_HTTP
     form->addRow("", startHttp);
-    QLabel *mcpNote = new QLabel(tr("MCP is a read-only endpoint on this listener. Each athlete turns it on, with their own bearer token, under Athlete settings."));
+    QLabel *mcpNote = new QLabel(tr("MCP uses a separate loopback port (default 12022), not this API. Each athlete enables it with their own bearer token under Athlete settings."));
     mcpNote->setWordWrap(true);
     form->addRow("", mcpNote);
 #endif

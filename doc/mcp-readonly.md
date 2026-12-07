@@ -1,6 +1,8 @@
 # MCP with a per-athlete token
 
-This is a small, local MCP endpoint on the existing GoldenCheetah API listener.
+This is a small, local MCP endpoint on its **own** loopback listener
+(`mcpserver.ini`, default `127.0.0.1:12022`). The REST API on `httpserver.ini`
+(`12021`) is unchanged and is not shared with MCP.
 Read-only is the default. The per-athlete `readonly` flag is stored for a future write gate. This build publishes no write tools.
 It is not pull request [#4857](https://github.com/GoldenCheetah/GoldenCheetah/pull/4857).
 
@@ -21,8 +23,8 @@ Anyone who can open a connection to the loopback port can list every athlete and
 
 GoldenCheetah itself checks the credential. A Python process is not the security boundary.
 
-- One listener, from `httpserver.ini` (default `127.0.0.1:12021`). `POST /mcp` is MCP. Every other path is the existing REST API.
-- MCP is refused unless that `host` is loopback (`127.0.0.1`, `localhost`, or `::1`). `0.0.0.0` and an empty host (which makes the HTTP server listen on every interface) disable `/mcp`. The REST API still starts, as it does today.
+- Two listeners. REST: `httpserver.ini` (default `127.0.0.1:12021`), untouched. MCP: `mcpserver.ini` (default `127.0.0.1:12022`), only `POST /mcp` (other paths on that port are `404`).
+- MCP always binds loopback. A non-loopback `host` in `mcpserver.ini` is forced back to `127.0.0.1` at startup. REST may still use whatever `httpserver.ini` allows; that does not open the MCP port.
 - Each athlete opts in separately. Keys live in that athlete's `config/athlete-private.ini`:
 
 ```ini
@@ -40,7 +42,7 @@ The settings names are `GC_MCP_ENABLED` (`<athlete-private>mcp/enabled`), `GC_MC
 - After `initialize`, the `Mcp-Session-Id` is bound to that athlete. A session from athlete A plus the token of athlete B is a 404, not a way to switch athletes. `initialize` itself must not send `Mcp-Session-Id` (`400`). A protocol version other than `2025-03-26` or `2025-06-18` is a JSON-RPC error (`-32602`) and does not issue a session.
 - `POST` must send `Accept` with both `application/json` and `text/event-stream` (`406` otherwise) and `Content-Type: application/json` (`415` otherwise). A `charset` parameter on that media type is accepted.
 - `Origin`, when present, must be `http` or `https` and a loopback host (`localhost`, `127.0.0.1`, or `::1`, any case). `file:`, `ftp:`, `ws:`, and any other scheme are `403`. Clients that omit `Origin` (the normal MCP case) are accepted.
-- `httpserver.ini` `host` must be loopback or `/mcp` answers `403` with `{"error":"mcp requires a loopback listener"}`. `localUrl` is empty in that case. A missing ini file still prints `http://127.0.0.1:12021/mcp`. Accepted hosts normalize as `localhost` / `LOCALHOST` → `127.0.0.1`, and `[::1]` / `0:0:0:0:0:0:0:1` → `::1` (`http://[::1]:<port>/mcp`).
+- `mcpserver.ini` `host` must be loopback or `/mcp` answers `403` with `{"error":"mcp requires a loopback listener"}`. `localUrl` is empty in that case. A missing ini file still prints `http://127.0.0.1:12022/mcp`. Accepted hosts normalize as `localhost` / `LOCALHOST` → `127.0.0.1`, and `[::1]` / `0:0:0:0:0:0:0:1` → `::1` (`http://[::1]:<port>/mcp`).
 - Tools ignore a client-supplied athlete name that does not match the token. File reads stay inside that athlete's directory: a filename may not contain a slash or `..` (that check stands on its own, with no athlete-name mismatch required), symlinks are refused, and the resolved path must be a direct child of `activities/` or `config/`.
 - `readonly` is stored on the grant and reported by `gc_whoami` as `readOnly`. It defaults to true. `tools/list` is the five read tools either way. `mcpWriteToolNames()` is empty. A call to a name that is not in that list, including any former write name, is `unknown tool` and is not dispatched. MCP does not create directories and does not write athlete files. Unchecking **Read only** changes the stored flag and the `initialize` instructions; it does not publish a write tool.
 - An activity or zone file larger than 1 MiB is refused and its bytes are not returned. A file of exactly 1 MiB is returned. `gc_list_activities` returns at most 5000 names; one more sets `truncated` to true.
@@ -65,19 +67,19 @@ These reads are the same athlete files the REST handlers use. This slice does no
 
 ## Enable it
 
-1. Preferences → General → enable **API Web Services**. Leave `httpserver.ini` `host` on `127.0.0.1`.
-2. Athlete settings → **MCP** → enable the checkbox, leave **Read only** checked (the default), generate a token, save. Unchecking **Read only** only stores the flag. It does not enable a write tool.
-3. Point the client at `http://127.0.0.1:12021/mcp` and send `Authorization: Bearer <that token>`.
+1. Athlete settings → **MCP** → enable the checkbox, leave **Read only** checked (the default), generate a token, save. Unchecking **Read only** only stores the flag. It does not enable a write tool.
+2. MCP does **not** require **API Web Services**. That preference only starts the REST API on port 12021.
+3. Point the client at `http://127.0.0.1:12022/mcp` and send `Authorization: Bearer <that token>`.
 
 The token file is the same `athlete-private.ini` that already holds cloud credentials. Saving the MCP page tries to restrict that file to the owner (`0600`).
 
 ## Try it
 
-With GoldenCheetah running, the API enabled, and a token saved for one open athlete library:
+With GoldenCheetah running and a token saved for one athlete in the library:
 
 ```bash
 TOKEN=0123456789abcdef0123456789abcdef
-curl -sS -D- http://127.0.0.1:12021/mcp \
+curl -sS -D- http://127.0.0.1:12022/mcp \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
@@ -118,7 +120,7 @@ These slots in `unittests/Core/mcp/testMcp.cpp` are the required list. All of th
 | `toolsStayOnAuthorizedAthlete` | A client athlete name and a `..` filename together still cannot read another athlete or `athlete-private.ini`. A symlink inside `activities/` is refused and omitted from the list. Zones and measures for the token's athlete are readable. `gc_save_workout` is not dispatched. |
 | `fileAndListLimits` | An activity of exactly 1 MiB is returned. One byte over 1 MiB, for an activity or for `power.zones`, is an error and the body is not echoed. A list of 5000 files has `truncated` false. File 5001 sets `truncated` true and keeps the first 5000 names. |
 | `zoneAndMeasureNames` | `hr`, `pace`, `swimpace`, default `power`, and `run-power.zones` / `run-hr.zones` read the matching file. Sport or group values with `../`, a slash, a dot, or a space are rejected and do not return file text. |
-| `listenerAndLocalUrl` | `mcpLocalUrl` (what `McpService::localUrl` returns) defaults a missing ini to `http://127.0.0.1:12021/mcp`, normalizes `localhost` / `LOCALHOST` / `::1` / `[::1]` / the expanded IPv6 form, and is empty for `0.0.0.0`, a LAN host, an empty host, and a port outside 1–65535. `mcpLoopbackRefusal` is the `403` body `McpService::service` writes for those non-loopback hosts, and it is empty for loopback hosts. |
+| `listenerAndLocalUrl` | `mcpLocalUrl` (what `McpService::localUrl` returns) defaults a missing ini to `http://127.0.0.1:12022/mcp`, normalizes `localhost` / `LOCALHOST` / `::1` / `[::1]` / the expanded IPv6 form, and is empty for `0.0.0.0`, a LAN host, an empty host, and a port outside 1–65535. `mcpLoopbackRefusal` is the `403` body `McpService::service` writes for those non-loopback hosts, and it is empty for loopback hosts. |
 | `readOnlyCatalog` | Exactly the five read-only tools, each with `readOnlyHint` true and `destructiveHint` false. No save, draft, or delete tool. `mcpWriteToolNames` is empty. |
 | `defaultReadOnly` | `mcpMakeGrant` and a missing `readonly` key are read-only. `true`, `yes`, `1`, empty, and an unknown word stay read-only. `false`, `0`, `no`, and `off` (any case) do not. |
 | `readOnlyBlocksWriteTools` | A read-only athlete's `tools/list` has five tools. `tools/call` of `gc_write_note` or `gc_append_note` is `unknown tool`, does not dispatch, and creates no `notes` directory. The activity file is unchanged. `mcpReadOnly` and `mcpDispatch(..., true)` do the same. `initialize` says `Read-only.` and does not mention `notes/`. |
@@ -130,7 +132,7 @@ Not brought over: the AI workout draft/save/plan API, training simulators, auto-
 
 Still open before this is a merge proposal:
 
-- The existing REST API on the same port is still unauthenticated loopback. MCP does not widen that, and it does not close it. R and other clients keep working without a token. If `httpserver.ini` binds `0.0.0.0`, REST stays reachable on the LAN while `/mcp` answers 403. Gating REST, or proxying mean-max and metric CSV through the same bearer check, is a follow-up and needs a maintainer decision because it changes a published local API.
+- The REST API on port 12021 is unchanged (still the published local API, no token). MCP is isolated on 12022 with per-athlete bearer. Closing or authenticating REST is out of scope for this PR.
 - No SSE stream (`GET /mcp` is 405) and no Python package. Clients that require the streamable-HTTP SSE side cannot connect.
 - The **Read only** checkbox is stored in `athlete-private.ini` (default on). Unchecking it does not publish a write tool and does not write athlete files. There is no `confirm` argument on an MCP tool in this build.
 - Activity reads return the stored file text, not the REST `format=csv|tcx|pwx` conversion.

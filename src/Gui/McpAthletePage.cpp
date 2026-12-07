@@ -64,18 +64,19 @@ McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(contex
 
     QDir library(context->athlete->home->root());
     library.cdUp();
-    const QString url = McpService::localUrl(library.absoluteFilePath("httpserver.ini"));
+    const QString url = McpService::localUrl(library.absoluteFilePath("mcpserver.ini"));
     endpoint = new QLabel(url.isEmpty()
-        ? tr("MCP stays off because the API listener is not bound to loopback.")
+        ? tr("MCP stays off because mcpserver.ini is not bound to loopback.")
         : tr("Endpoint: %1").arg(url), this);
     endpoint->setWordWrap(true);
     endpoint->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     QLabel *help = new QLabel(tr("The token is stored in this athlete's config/athlete-private.ini. "
-                                 "A client must send Authorization: Bearer and is limited to this athlete. "
+                                 "A client must send Authorization: Bearer and can access only this athlete. "
+                                 "MCP listens on its own loopback port (default http://127.0.0.1:12022/mcp), "
+                                 "separate from the REST API on 12021. "
                                  "Read only stays on unless you uncheck it. The flag is saved for a later write surface. "
-                                 "No write tools are available, and MCP does not create or change athlete files. "
-                                 "Also enable API Web Services in Preferences. The listener host must stay on 127.0.0.1."), this);
+                                 "No write tools are available in this build."), this);
     help->setWordWrap(true);
 
     QFormLayout *form = new QFormLayout();

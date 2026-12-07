@@ -421,12 +421,10 @@ HEADERS +=  Core/APIWebService.h \
             Core/McpKeys.h \
             Core/McpAccess.h \
             Core/McpService.h \
-            Core/IntegrationRequestHandler.h \
             Gui/McpAthletePage.h
 SOURCES +=  Core/APIWebService.cpp \
             Core/McpAccess.cpp \
             Core/McpService.cpp \
-            Core/IntegrationRequestHandler.cpp \
             Gui/McpAthletePage.cpp
 
 HEADERS +=  $$HTPATH/httpglobal.h \

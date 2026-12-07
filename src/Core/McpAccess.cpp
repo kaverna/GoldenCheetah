@@ -490,8 +490,9 @@ bool mcpLoopbackBindAddress(const QString &host, QString &normalized)
 
 QString mcpLocalUrl(const QString &iniPath)
 {
+    // Dedicated MCP listener (mcpserver.ini). Default port 12022 — not the REST API.
     QString host = QString("127.0.0.1");
-    int port = 12021;
+    int port = 12022;
     if (QFileInfo(iniPath).isFile()) {
         QSettings ini(iniPath, QSettings::IniFormat);
         ini.setFallbacksEnabled(false);

@@ -105,7 +105,8 @@ McpGrant mcpGrantFromIni(const QString &athleteName, const QString &iniPath);
 QList<McpGrant> mcpLoadAthleteGrants(const QString &athletesRoot);
 bool mcpTokensEqual(const QByteArray &a, const QByteArray &b);
 bool mcpLoopbackBindAddress(const QString &host, QString &normalized);
-// Printed endpoint. A missing file defaults to http://127.0.0.1:12021/mcp.
+// Printed endpoint. A missing file defaults to http://127.0.0.1:12022/mcp
+// (dedicated MCP port; not the REST API on 12021).
 // Empty when the host is not loopback or the port is unusable.
 // McpService::localUrl forwards here.
 QString mcpLocalUrl(const QString &iniPath);

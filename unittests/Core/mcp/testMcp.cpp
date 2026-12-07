@@ -816,42 +816,42 @@ void TestMcp::listenerAndLocalUrl()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    QCOMPARE(mcpLocalUrl(dir.filePath("missing.ini")), QString("http://127.0.0.1:12021/mcp"));
+    QCOMPARE(mcpLocalUrl(dir.filePath("missing.ini")), QString("http://127.0.0.1:12022/mcp"));
 
     const QString loopback = dir.filePath("loopback.ini");
-    QVERIFY(writeIniFile(loopback, "host=127.0.0.1\nport=12021\n"));
-    QCOMPARE(mcpLocalUrl(loopback), QString("http://127.0.0.1:12021/mcp"));
+    QVERIFY(writeIniFile(loopback, "host=127.0.0.1\nport=12022\n"));
+    QCOMPARE(mcpLocalUrl(loopback), QString("http://127.0.0.1:12022/mcp"));
 
     const QString localName = dir.filePath("localname.ini");
     QVERIFY(writeIniFile(localName, "host=localhost\nport=9\n"));
     QCOMPARE(mcpLocalUrl(localName), QString("http://127.0.0.1:9/mcp"));
 
     const QString folded = dir.filePath("folded.ini");
-    QVERIFY(writeIniFile(folded, "host=LOCALHOST\nport=12021\n"));
-    QCOMPARE(mcpLocalUrl(folded), QString("http://127.0.0.1:12021/mcp"));
+    QVERIFY(writeIniFile(folded, "host=LOCALHOST\nport=12022\n"));
+    QCOMPARE(mcpLocalUrl(folded), QString("http://127.0.0.1:12022/mcp"));
 
     const QString v6 = dir.filePath("v6.ini");
-    QVERIFY(writeIniFile(v6, "host=::1\nport=12021\n"));
-    QCOMPARE(mcpLocalUrl(v6), QString("http://[::1]:12021/mcp"));
+    QVERIFY(writeIniFile(v6, "host=::1\nport=12022\n"));
+    QCOMPARE(mcpLocalUrl(v6), QString("http://[::1]:12022/mcp"));
 
     const QString v6brackets = dir.filePath("v6brackets.ini");
-    QVERIFY(writeIniFile(v6brackets, "host=[::1]\nport=12021\n"));
-    QCOMPARE(mcpLocalUrl(v6brackets), QString("http://[::1]:12021/mcp"));
+    QVERIFY(writeIniFile(v6brackets, "host=[::1]\nport=12022\n"));
+    QCOMPARE(mcpLocalUrl(v6brackets), QString("http://[::1]:12022/mcp"));
 
     const QString expanded = dir.filePath("expanded.ini");
-    QVERIFY(writeIniFile(expanded, "host=0:0:0:0:0:0:0:1\nport=12021\n"));
-    QCOMPARE(mcpLocalUrl(expanded), QString("http://[::1]:12021/mcp"));
+    QVERIFY(writeIniFile(expanded, "host=0:0:0:0:0:0:0:1\nport=12022\n"));
+    QCOMPARE(mcpLocalUrl(expanded), QString("http://[::1]:12022/mcp"));
 
     const QString any = dir.filePath("any.ini");
-    QVERIFY(writeIniFile(any, "host=0.0.0.0\nport=12021\n"));
+    QVERIFY(writeIniFile(any, "host=0.0.0.0\nport=12022\n"));
     QCOMPARE(mcpLocalUrl(any), QString());
 
     const QString lan = dir.filePath("lan.ini");
-    QVERIFY(writeIniFile(lan, "host=192.168.1.20\nport=12021\n"));
+    QVERIFY(writeIniFile(lan, "host=192.168.1.20\nport=12022\n"));
     QCOMPARE(mcpLocalUrl(lan), QString());
 
     const QString emptyHost = dir.filePath("empty-host.ini");
-    QVERIFY(writeIniFile(emptyHost, "host=\nport=12021\n"));
+    QVERIFY(writeIniFile(emptyHost, "host=\nport=12022\n"));
     QCOMPARE(mcpLocalUrl(emptyHost), QString());
 
     const QString badPort = dir.filePath("bad-port.ini");

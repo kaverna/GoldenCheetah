@@ -81,9 +81,11 @@ QString gcroot;
 QApplication *application;
 
 #ifdef GC_WANT_HTTP
-#include "IntegrationRequestHandler.h"
+#include "APIWebService.h"
 #include "McpAccess.h"
+#include "McpService.h"
 HttpListener *listener = NULL;
+HttpListener *mcpListener = NULL;
 #endif
 
 // R is not multithreaded, has a single instance that we setup at startup.
@@ -100,6 +102,7 @@ void terminate(int code)
 {
 #ifdef GC_WANT_HTTP
     if (listener) listener->close();
+    if (mcpListener) mcpListener->close();
 #endif
 
     // tidy up static stuff (our globals) that are not tied
@@ -391,6 +394,7 @@ main(int argc, char *argv[])
     //
 #ifdef GC_WANT_HTTP
     listener = NULL;
+    mcpListener = NULL;
 #endif
 
 #ifdef GC_WANT_X11
@@ -645,8 +649,50 @@ main(int argc, char *argv[])
 
 #ifdef GC_WANT_HTTP
 
+        // Install default ini from resources when missing.
+        auto ensureHttpIni = [](const QString &path, const char *resource) {
+            if (QFile(path).exists()) return;
+            QFile file(resource);
+            QString content;
+            if (file.open(QIODevice::ReadOnly)) {
+                content = file.readAll();
+                file.close();
+            }
+            QFile out(path);
+            if (out.open(QIODevice::WriteOnly)) {
+                out.resize(0);
+                QTextStream stream(&out);
+                stream << content;
+                out.close();
+            }
+        };
+
+        // Dedicated MCP listener (mcpserver.ini). Independent of the REST API.
+        // Always loopback. Per-athlete bearer in athlete-private.ini scopes every call.
+        auto startMcpListener = [&]() {
+            QString mcpini = home.absolutePath() + "/mcpserver.ini";
+            ensureHttpIni(mcpini, ":webservice/mcpserver.ini");
+
+            QSettings *mcpSettings = new QSettings(mcpini, QSettings::IniFormat, application);
+            QString bindHost = mcpSettings->value("host").toString();
+            QString normalizedBind;
+            if (!mcpLoopbackBindAddress(bindHost, normalizedBind)) {
+                qWarning() << "GoldenCheetah MCP host is not loopback ("
+                           << (bindHost.isEmpty() ? QString("any") : bindHost)
+                           << "); forcing 127.0.0.1";
+                normalizedBind = QString("127.0.0.1");
+            }
+            mcpSettings->setValue("host", normalizedBind);
+            if (!mcpSettings->contains("port") || mcpSettings->value("port").toInt() <= 0)
+                mcpSettings->setValue("port", 12022);
+
+            if (mcpListener) mcpListener->close();
+            mcpListener = new HttpListener(mcpSettings, new McpService(home, mcpSettings, application), application);
+            if (nogui) qDebug() << "MCP endpoint:" << McpService::localUrl(mcpini);
+        };
+
         // The API server offers webservices (default port 12021, see httpserver.ini)
-        // This is to enable integration with R and similar
+        // This is to enable integration with R and similar. MCP is NOT on this port.
         if (appsettings->value(NULL, GC_START_HTTP, false).toBool() || server) {
 
             // notifications etc
@@ -661,26 +707,7 @@ main(int argc, char *argv[])
             }
 
             QString httpini = home.absolutePath() + "/httpserver.ini";
-            if (!QFile(httpini).exists()) {
-
-                // read default ini file
-                QFile file(":webservice/httpserver.ini");
-                QString content;
-                if (file.open(QIODevice::ReadOnly)) {
-                    content = file.readAll();
-                    file.close();
-                }
-
-                // write default ini file
-                QFile out(httpini);
-                if (out.open(QIODevice::WriteOnly)) {
-                
-                    out.resize(0);
-                    QTextStream stream(&out);
-                    stream << content;
-                    out.close();
-                }
-            }
+            ensureHttpIni(httpini, ":webservice/httpserver.ini");
 
             // use the default handler (just get an error page)
             QSettings* settings=new QSettings(httpini,QSettings::IniFormat,application);
@@ -700,17 +727,8 @@ main(int argc, char *argv[])
                 if (origin != "") corsOrigins << origin;
             }
 
-            QString bindHost = settings->value("host").toString();
-            QString normalizedBind;
-            if (!mcpLoopbackBindAddress(bindHost, normalizedBind)) {
-                qWarning() << "GoldenCheetah MCP is disabled because httpserver.ini host is not a loopback address ("
-                           << (bindHost.isEmpty() ? QString("any") : bindHost)
-                           << "). The REST API will still start.";
-            } else if (nogui) {
-                qDebug()<<"MCP endpoint:"<<McpService::localUrl(httpini);
-            }
-
-            listener=new HttpListener(settings,new IntegrationRequestHandler(home, corsOrigins, settings, application),application);
+            listener=new HttpListener(settings,new APIWebService(home, corsOrigins, application),application);
+            startMcpListener();
 
             // if not going on to launch a gui...
             if (nogui) {
@@ -721,11 +739,15 @@ main(int argc, char *argv[])
 
                 // stop web server if running
                 qDebug()<<"Stopping GoldenCheetah API web-services...";
-                listener->close();
+                if (listener) listener->close();
+                if (mcpListener) mcpListener->close();
 
                 // and done
                 terminate(0);
             }
+        } else {
+            // GUI without REST API: still offer MCP on its own loopback port.
+            startMcpListener();
         }
 #endif
 

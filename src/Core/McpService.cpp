@@ -23,8 +23,8 @@
 // GcUpgrade.h pulls in WebEngine. The protocol only needs a short version string.
 static const char *kMcpServerVersion = "V3.9-DEV";
 
-McpService::McpService(QDir home, QSettings *httpSettings, QObject *parent)
-    : HttpRequestHandler(parent), home(home), httpSettings(httpSettings)
+McpService::McpService(QDir home, QSettings *mcpSettings, QObject *parent)
+    : HttpRequestHandler(parent), home(home), httpSettings(mcpSettings)
 {
 }
 
@@ -68,6 +68,15 @@ McpService::localUrl(const QString &iniPath)
 void
 McpService::service(HttpRequest &request, HttpResponse &response)
 {
+    QByteArray path = request.getPath();
+    while (path.endsWith('/')) path.chop(1);
+    if (path != "/mcp") {
+        response.setStatus(404, "Not Found");
+        response.setHeader("Content-Type", "application/json");
+        response.write(QByteArray("{\"error\":\"not found\"}"), true);
+        return;
+    }
+
     QString bindHost = httpSettings ? httpSettings->value("host").toString() : QString();
     const QByteArray refusal = mcpLoopbackRefusal(bindHost);
     if (!refusal.isEmpty()) {

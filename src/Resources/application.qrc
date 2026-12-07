@@ -3,6 +3,7 @@
         <file>charts/overview-analysis.gchart</file>
         <file>charts/overview-trends.gchart</file>
         <file>webservice/httpserver.ini</file>
+        <file>webservice/mcpserver.ini</file>
         <file>sidebar/apps.png</file>
         <file>sidebar/assess.png</file>
         <file>sidebar/athlete.png</file>
