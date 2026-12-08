@@ -664,6 +664,14 @@ main(int argc, char *argv[])
             }
         };
 
+        // MCP opens its own loopback port only while at least one athlete opted in.
+        // Must run before the REST/server nogui exec() path below.
+        {
+            const QString mcpUrl = McpService::refreshListener(home, application);
+            if (nogui && !mcpUrl.isEmpty())
+                qDebug() << "MCP endpoint:" << mcpUrl;
+        }
+
         // The API server offers webservices (default port 12021, see httpserver.ini)
         // This is to enable integration with R and similar. MCP is NOT on this port.
         if (appsettings->value(NULL, GC_START_HTTP, false).toBool() || server) {
@@ -717,13 +725,6 @@ main(int argc, char *argv[])
                 // and done
                 terminate(0);
             }
-        }
-
-        // MCP opens its own loopback port only while at least one athlete opted in.
-        {
-            const QString mcpUrl = McpService::refreshListener(home, application);
-            if (nogui && !mcpUrl.isEmpty())
-                qDebug() << "MCP endpoint:" << mcpUrl;
         }
 #endif
 

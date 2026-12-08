@@ -4,8 +4,6 @@ This is a small, local MCP endpoint on its **own** loopback listener
 (`mcpserver.ini`, default `127.0.0.1:12022`). The REST API on `httpserver.ini`
 (`12021`) is unchanged and is not shared with MCP.
 Read-only is the default. Unchecking the per-athlete `readonly` flag publishes two write tools that can only create or append files under that athlete's `snippets/` folder, and only when the tool call includes `confirm=true`.
-Unlike [#4857](https://github.com/GoldenCheetah/GoldenCheetah/pull/4857), this is not a Python FastMCP sidecar over the unauthenticated REST API: GoldenCheetah itself checks a per-athlete bearer on a dedicated MCP port.
-
 ## What this slice does
 
 GoldenCheetah itself checks the credential. A Python process is not the security boundary.
@@ -101,11 +99,11 @@ These slots in `unittests/Core/mcp/testMcp.cpp` are the required list. All of th
 | `tokensEqual` | Equal tokens match. Empty, different, and different-length tokens do not. |
 | `pathToken` | Empty token, short token, token with a space, `../` in an athlete name, a slash in a filename, `..`, ADS (`note.md:hidden`), reserved Windows names, and trailing dots are rejected. A normal athlete name and a 16-character token pass. |
 | `loopbackBind` | `127.0.0.1`, `localhost`, `LOCALHOST`, `LocalHost`, `::1`, `[::1]`, and `0:0:0:0:0:0:0:1` (with or without brackets) are loopback. `[::1]` and the expanded form normalize to `::1`. `LOCALHOST` normalizes to `127.0.0.1`. `0.0.0.0`, `::`, empty, and a LAN address are rejected and clear the normalized value. |
-| `hostHeader` | Empty Host is allowed. Loopback hosts with optional ports are allowed. LAN / public hosts are refused. |
+| `hostHeader` | Empty Host is allowed. `127.0.0.1:12022` and `[::1]:12022` are allowed. `[::1]evil.com`, `127.0.0.1:-1`, and `127.0.0.1:99999` are refused. |
 | `grantFile` | `mcpGrantFromIni` reads `mcp/enabled` and `mcp/token`. A missing file is disabled with an empty token. |
 | `authorize` | One enabled match, a disabled athlete's token, a token that is not a grant, two enabled athletes sharing a token (ambiguous, no name), and a library with nobody enabled. |
-| `anyAthleteEnabled` | No grants / `enabled=false` are false. `enabled=true` on an athlete with `cache/rideDB.json` is true. Used to decide whether the MCP TCP listener starts. |
-| `loadIgnoresStrayDirectories` | A folder with `cache/rideDB.json` is a grant. A stray folder named `Notes` that only has `athlete-private.ini` is not an athlete. |
+| `anyAthleteEnabled` | No grants / `enabled=false` are false. `enabled=true` on an athlete with `config/` and `cache/` (no `rideDB.json` required) is true. Used to decide whether the MCP TCP listener starts. |
+| `loadIgnoresStrayDirectories` | A folder with `config/` and `cache/` is a grant. A stray folder named `Notes` that only has `config/athlete-private.ini` is not an athlete. |
 | `symlinksIgnored` | `mcpGrantFromIni` ignores an ini that is a symlink, even when the target sits in the same `config/` directory and holds a token. `mcpLoadAthleteGrants` skips that athlete and skips an athlete folder that is a symlink to another athlete. |
 | `authGate` | Missing token and wrong token are `401` and do not name the athlete. Disabled is `403`. An ambiguous token is `401` and does not name either athlete. A non-loopback `Origin` is `403`. `OPTIONS` is `204`. `GET` is `405`. |
 | `originPolicy` | `http://localhost`, `https://127.0.0.1`, `http://[::1]`, and `HTTP://LOCALHOST` can `initialize`. `file:`, `ftp:`, `ws:`, and a non-loopback `http` host are `403`. |
@@ -125,15 +123,10 @@ These slots in `unittests/Core/mcp/testMcp.cpp` are the required list. All of th
 | `writeToolsListedWhenUnlocked` | `readonly=false` lists seven tools. Write tools have `readOnlyHint` false. `initialize` mentions `confirm=true` and `snippets/`. `gc_whoami` reports `readOnly` false. |
 | `writeSnippetConfirmAndScope` | Missing / false / string `confirm` refuse the write. A successful write and append stay under the token athlete's `snippets/`. Athlete mismatch, `../`, slashes, oversized text, a symlink `snippets/` directory, and a symlink target file are refused. Another athlete's activity and secret files stay unchanged. No `notes/` directory is created. |
 
-## Still open / out of scope
+## Out of scope
 
-Not brought over from other experiments: the AI workout draft/save/plan API, a Python MCP package, or REST authentication on 12021. MCP writes do not touch activities, config, planned workouts, or a notes folder.
-
-Still open before this is a merge proposal:
-
-- The REST API on port 12021 is unchanged (still the published local API, no token). MCP is isolated on 12022 with per-athlete bearer. Closing or authenticating REST is out of scope for this PR.
-- No SSE stream (`GET /mcp` is 405) and no Python package. Clients that require the streamable-HTTP SSE side cannot connect.
-- The **Read only** checkbox is stored in `athlete-private.ini` (default on). Unchecking it publishes snippet write tools only; each write still needs `confirm=true`.
-- Activity reads return the stored UTF-8 file text (≤8 MiB), not the REST `format=csv|tcx|pwx` conversion. Binary `.fit` files are refused rather than mojibake'd.
-- The athlete-settings page is the only UI. There is no cloud sync of the token.
-- New features are discussed on the [golden-cheetah-developers](https://groups.google.com/forum/#!forum/golden-cheetah-developers) list before a pull request. This document is not that proposal.
+- The REST API on port 12021 stays unauthenticated; MCP remains isolated on 12022 with a per-athlete bearer.
+- No SSE stream (`GET /mcp` is 405) and no Python package.
+- MCP writes do not touch activities, config, planned workouts, or a notes folder.
+- Activity reads return stored UTF-8 text (≤8 MiB), not REST `format=csv|tcx|pwx` conversion. Binary `.fit` files are refused.
+- Discuss new features on the [golden-cheetah-developers](https://groups.google.com/forum/#!forum/golden-cheetah-developers) list before opening a pull request.

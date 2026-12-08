@@ -26,6 +26,7 @@
 #include <QJsonDocument>
 #include <QMutexLocker>
 #include <QSettings>
+#include <QStringDecoder>
 #include <QUrl>
 #include <QUuid>
 
@@ -348,8 +349,9 @@ bool readCapped(const QString &path, QString &text, QString &error, int maxBytes
         error = QString("binary file is not supported");
         return false;
     }
-    text = QString::fromUtf8(raw);
-    if (text.toUtf8() != raw) {
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    text = decoder.decode(raw);
+    if (decoder.hasError()) {
         error = QString("file is not valid UTF-8");
         return false;
     }
@@ -745,6 +747,14 @@ bool mcpLoopbackBindAddress(const QString &host, QString &normalized)
     return false;
 }
 
+bool hostPortAllowed(const QString &portText)
+{
+    if (portText.isEmpty()) return false;
+    bool ok = false;
+    const int port = portText.toInt(&ok);
+    return ok && port >= 1 && port <= 65535;
+}
+
 bool mcpHostHeaderAllowed(const QByteArray &hostHeader)
 {
     QString value = QString::fromUtf8(hostHeader).trimmed();
@@ -752,13 +762,17 @@ bool mcpHostHeaderAllowed(const QByteArray &hostHeader)
     if (value.startsWith(QLatin1Char('['))) {
         const int close = value.indexOf(QLatin1Char(']'));
         if (close < 0) return false;
+        const QString after = value.mid(close + 1);
+        if (!after.isEmpty()) {
+            if (!after.startsWith(QLatin1Char(':'))) return false;
+            if (!hostPortAllowed(after.mid(1))) return false;
+        }
         value = value.left(close + 1);
     } else {
         const int colon = value.lastIndexOf(QLatin1Char(':'));
         if (colon > 0) {
-            bool ok = false;
-            value.mid(colon + 1).toInt(&ok);
-            if (ok) value = value.left(colon);
+            if (!hostPortAllowed(value.mid(colon + 1))) return false;
+            value = value.left(colon);
         }
     }
     QString normalized;
@@ -812,7 +826,7 @@ McpAuth authorizeBearer(const QList<McpGrant> &grants, const QByteArray &present
 bool windowsReservedFileName(const QString &value)
 {
     QString stem = value;
-    const int dot = stem.lastIndexOf(QLatin1Char('.'));
+    const int dot = stem.indexOf(QLatin1Char('.'));
     if (dot > 0) stem = stem.left(dot);
     stem = stem.toUpper();
     static const char *const reserved[] = {

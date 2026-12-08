@@ -70,7 +70,7 @@ McpService::localUrl(const QString &iniPath)
 bool
 McpService::isListening()
 {
-    return s_listener != NULL;
+    return s_listener != NULL && s_listener->isListening();
 }
 
 void
@@ -90,10 +90,13 @@ McpService::refreshListener(const QDir &athletesRoot, QObject *parent)
         return QString();
     }
 
-    if (s_listener) return localUrl(athletesRoot.absoluteFilePath("mcpserver.ini"));
+    const QString mcpini = athletesRoot.absoluteFilePath("mcpserver.ini");
+    if (s_listener) {
+        if (s_listener->isListening()) return localUrl(mcpini);
+        stopListener();
+    }
 
     QObject *owner = parent ? parent : static_cast<QObject *>(QCoreApplication::instance());
-    const QString mcpini = athletesRoot.absoluteFilePath("mcpserver.ini");
     if (!QFile::exists(mcpini)) {
         QFile file(QString(":webservice/mcpserver.ini"));
         QString content;
@@ -110,7 +113,7 @@ McpService::refreshListener(const QDir &athletesRoot, QObject *parent)
         }
     }
 
-    QSettings *mcpSettings = new QSettings(mcpini, QSettings::IniFormat, owner);
+    QSettings *mcpSettings = new QSettings(mcpini, QSettings::IniFormat);
     mcpSettings->setFallbacksEnabled(false);
 
     QString bindHost = mcpSettings->value("host").toString();
@@ -134,9 +137,14 @@ McpService::refreshListener(const QDir &athletesRoot, QObject *parent)
     }
     if (dirty) mcpSettings->sync();
 
-    McpService *service = new McpService(athletesRoot, mcpSettings, owner);
+    McpService *service = new McpService(athletesRoot, mcpSettings);
     s_listener = new HttpListener(mcpSettings, service, owner);
     service->setParent(s_listener);
+    mcpSettings->setParent(s_listener);
+    if (!s_listener->isListening()) {
+        stopListener();
+        return QString();
+    }
     return localUrl(mcpini);
 }
 

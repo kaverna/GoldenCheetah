@@ -117,6 +117,8 @@ void TestMcp::pathToken()
     QVERIFY(!mcpCheckPathToken(QString("note.md:hidden"), "filename", true).isEmpty());
     QVERIFY(!mcpCheckPathToken(QString("CON"), "filename", true).isEmpty());
     QVERIFY(!mcpCheckPathToken(QString("nul.txt"), "filename", true).isEmpty());
+    QVERIFY(!mcpCheckPathToken(QString("CON.backup.md"), "filename", true).isEmpty());
+    QVERIFY(!mcpCheckPathToken(QString("NUL.tar.gz"), "filename", true).isEmpty());
     QVERIFY(!mcpCheckPathToken(QString("bad|name.md"), "filename", true).isEmpty());
     QVERIFY(!mcpCheckPathToken(QString("trailing."), "filename", true).isEmpty());
     QCOMPARE(mcpCheckPathToken(QString("agent.md"), "filename", true), QString());
@@ -160,6 +162,10 @@ void TestMcp::hostHeader()
     QVERIFY(!mcpHostHeaderAllowed(QByteArray("evil.example")));
     QVERIFY(!mcpHostHeaderAllowed(QByteArray("evil.example:12022")));
     QVERIFY(!mcpHostHeaderAllowed(QByteArray("192.168.1.20:12022")));
+    QVERIFY(!mcpHostHeaderAllowed(QByteArray("[::1]evil.com")));
+    QVERIFY(!mcpHostHeaderAllowed(QByteArray("[::1]:abc")));
+    QVERIFY(!mcpHostHeaderAllowed(QByteArray("127.0.0.1:-1")));
+    QVERIFY(!mcpHostHeaderAllowed(QByteArray("127.0.0.1:99999")));
 }
 
 void TestMcp::grantFile()

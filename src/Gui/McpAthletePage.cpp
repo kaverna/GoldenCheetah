@@ -35,10 +35,9 @@
 
 static QString newToken()
 {
-    QByteArray raw(32, Qt::Uninitialized);
-    QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(raw.data()),
-                                          static_cast<qsizetype>(raw.size() / sizeof(quint32)));
-    return QString::fromLatin1(raw.toHex());
+    quint32 words[8];
+    QRandomGenerator::system()->fillRange(words);
+    return QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(words), int(sizeof(words))).toHex());
 }
 
 McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(context)
