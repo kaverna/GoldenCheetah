@@ -28,9 +28,10 @@ class QSettings;
 // Streamable HTTP MCP endpoint (POST /mcp) on its own loopback listener
 // (mcpserver.ini, default 127.0.0.1:12022). The REST API stays on
 // httpserver.ini and is not handled here. Each athlete opts in with their
-// own bearer token; a token can access only that athlete. mcp/readonly is
-// stored (default true) for a future write gate. No write tools are
-// published. GET (SSE) is not implemented.
+// own bearer token; a token can access only that athlete. mcp/readonly
+// defaults to true (read tools only). When false, gc_write_snippet and
+// gc_append_snippet are published and still require confirm=true under
+// snippets/. GET (SSE) is not implemented.
 class McpService : public HttpRequestHandler, public McpToolSink
 {
 
@@ -38,8 +39,9 @@ class McpService : public HttpRequestHandler, public McpToolSink
 
         McpService(QDir home, QSettings *mcpSettings, QObject *parent=NULL);
 
-        void service(HttpRequest &request, HttpResponse &response);
-        McpToolReply call(const QString &athlete, const QString &name, const QJsonObject &arguments);
+        void service(HttpRequest &request, HttpResponse &response) override;
+        McpToolReply call(const QString &athlete, const QString &name,
+                          const QJsonObject &arguments, bool readOnly) override;
         // Empty when mcpserver.ini does not bind a loopback address.
         static QString localUrl(const QString &iniPath);
 
@@ -49,7 +51,7 @@ class McpService : public HttpRequestHandler, public McpToolSink
         static QByteArray header(HttpRequest &request, const char *name);
 
         QDir home;
-        QSettings *httpSettings;
+        QString bindHost;
         McpSessionTable sessions;
 };
 

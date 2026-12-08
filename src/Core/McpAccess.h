@@ -31,7 +31,7 @@ struct McpGrant {
     QString name;
     bool enabled;
     QString token;
-    // Missing ini key stays true. Stored for a future write gate. No write tools are published.
+    // Missing ini key stays true. false unlocks snippet write tools (confirm=true).
     bool readOnly;
 };
 
@@ -82,8 +82,10 @@ class McpToolSink {
     public:
         virtual ~McpToolSink() {}
         // `athlete` is the bearer-token match. Implementations must not
-        // substitute a name supplied by the client.
-        virtual McpToolReply call(const QString &athlete, const QString &name, const QJsonObject &arguments) = 0;
+        // substitute a name supplied by the client. `readOnly` comes from the
+        // already-authorized grant for this request.
+        virtual McpToolReply call(const QString &athlete, const QString &name,
+                                  const QJsonObject &arguments, bool readOnly) = 0;
 };
 
 class McpSessionTable {
@@ -99,6 +101,8 @@ class McpSessionTable {
 };
 
 McpGrant mcpMakeGrant(const QString &name, bool enabled, const QString &token);
+// Default true. Only false/0/no/off (any case) unlock writes.
+bool mcpParseReadOnly(const QString &text);
 McpGrant mcpGrantFromIni(const QString &athleteName, const QString &iniPath);
 // Athlete folders under `athletesRoot` that contain cache/rideDB.json.
 // Tokens are read from config/athlete-private.ini. There is no global token.
@@ -117,14 +121,14 @@ McpAuth authorizeBearer(const QList<McpGrant> &grants, const QByteArray &present
 // `label` "token" checks a bearer secret. Any other label checks one path segment.
 QString mcpCheckPathToken(const QString &value, const QString &label, bool required);
 QStringList mcpReadOnlyToolNames();
-// Empty until a write tool is published. tools/list stays the read catalog until then.
+// gc_write_snippet and gc_append_snippet when the catalog is unlocked.
 QStringList mcpWriteToolNames();
 // `athlete` is the bearer-token match. `readOnly` is reported by gc_whoami.
-// No tool writes athlete files.
+// Write tools only mutate snippets/<filename> when readOnly is false and confirm=true.
 McpToolReply mcpDispatch(const QString &athletesRoot, const QString &athlete,
                          const QString &name, const QJsonObject &arguments,
                          bool readOnly);
-// Reads only the named athlete's files. Unknown names, including former write tools, error.
+// Forces readOnly=true for the dispatch (write tools return "read only").
 McpToolReply mcpReadOnly(const QString &athletesRoot, const QString &athlete,
                          const QString &name, const QJsonObject &arguments);
 void handleMcp(const McpInbound &in, const QList<McpGrant> &grants,

@@ -24,12 +24,13 @@ class RecordingSink : public McpToolSink
 
         RecordingSink() : calls(0), readOnly(true) {}
 
-        McpToolReply call(const QString &athlete, const QString &name, const QJsonObject &arguments)
+        McpToolReply call(const QString &athlete, const QString &name, const QJsonObject &arguments, bool grantReadOnly)
         {
             ++calls;
             seenAthlete = athlete;
             seenName = name;
-            return mcpDispatch(root, athlete, name, arguments, readOnly);
+            readOnly = grantReadOnly;
+            return mcpDispatch(root, athlete, name, arguments, grantReadOnly);
         }
 };
 
@@ -463,6 +464,8 @@ void TestMcp::originPolicy()
         if (out.status != 200)
             QFAIL(qPrintable(QString("origin %1 status %2").arg(allowed[i]).arg(out.status)));
         QVERIFY(!out.session.isEmpty());
+        QVERIFY2(out.echoOrigin, allowed[i]);
+        QCOMPARE(out.origin, QByteArray(allowed[i]));
     }
 
     const char *denied[] = {
@@ -581,6 +584,11 @@ void TestMcp::protocolAndMediaType()
     handleMcp(acceptSse, grants, fresh, &sink, "test", out);
     QCOMPARE(out.status, 406);
 
+    McpInbound acceptPatch = post(QByteArray("Bearer ") + kTokenA, initBody());
+    acceptPatch.accept = "application/json-patch+json, text/event-stream";
+    handleMcp(acceptPatch, grants, fresh, &sink, "test", out);
+    QCOMPARE(out.status, 406);
+
     McpInbound plain = post(QByteArray("Bearer ") + kTokenA, initBody());
     plain.contentType = "text/plain";
     handleMcp(plain, grants, fresh, &sink, "test", out);
@@ -593,6 +601,19 @@ void TestMcp::protocolAndMediaType()
     handleMcp(charset, grants, fresh, &sink, "test", out);
     QCOMPARE(out.status, 200);
     QVERIFY(!out.session.isEmpty());
+
+    McpSessionTable legacy;
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, initBody("2025-03-26")), grants, legacy, &sink, "test", out);
+    QCOMPARE(out.status, 200);
+    const QByteArray legacySession = out.session;
+    QVERIFY(!legacySession.isEmpty());
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, list, legacySession, QByteArray()),
+              grants, legacy, &sink, "test", out);
+    QCOMPARE(out.status, 200);
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, list, legacySession, "2025-06-18"),
+              grants, legacy, &sink, "test", out);
+    QCOMPARE(out.status, 400);
+    QVERIFY(out.body.contains("protocol version mismatch"));
 }
 
 void TestMcp::pathTraversalAlone()
@@ -951,6 +972,16 @@ static QString readFile(const QString &path)
 void TestMcp::defaultReadOnly()
 {
     QVERIFY(mcpMakeGrant("Ann", true, kTokenA).readOnly);
+    QVERIFY(mcpParseReadOnly(QString()));
+    QVERIFY(mcpParseReadOnly(QString("true")));
+    QVERIFY(mcpParseReadOnly(QString("yes")));
+    QVERIFY(mcpParseReadOnly(QString("1")));
+    QVERIFY(mcpParseReadOnly(QString("nope")));
+    QVERIFY(!mcpParseReadOnly(QString("false")));
+    QVERIFY(!mcpParseReadOnly(QString("FALSE")));
+    QVERIFY(!mcpParseReadOnly(QString("0")));
+    QVERIFY(!mcpParseReadOnly(QString("no")));
+    QVERIFY(!mcpParseReadOnly(QString("off")));
 
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -970,6 +1001,7 @@ void TestMcp::defaultReadOnly()
         const QString path = dir.filePath(QString("stay-%1.ini").arg(i));
         QVERIFY(writeBytes(path, QByteArray("[mcp]\nenabled=true\ntoken=") + kTokenA + "\nreadonly=" + stayOn[i] + "\n"));
         QVERIFY2(mcpGrantFromIni("Ann", path).readOnly, stayOn[i]);
+        QVERIFY2(mcpParseReadOnly(QString(stayOn[i])), stayOn[i]);
     }
 
     const char *unlock[] = {
@@ -979,6 +1011,7 @@ void TestMcp::defaultReadOnly()
         const QString path = dir.filePath(QString("unlock-%1.ini").arg(i));
         QVERIFY(writeBytes(path, QByteArray("[mcp]\nenabled=true\ntoken=") + kTokenA + "\nreadonly=" + unlock[i] + "\n"));
         QVERIFY2(!mcpGrantFromIni("Ann", path).readOnly, unlock[i]);
+        QVERIFY2(!mcpParseReadOnly(QString(unlock[i])), unlock[i]);
     }
 }
 

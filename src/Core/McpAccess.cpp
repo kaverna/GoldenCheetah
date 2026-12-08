@@ -214,9 +214,13 @@ bool originAllowed(const QByteArray &origin)
 
 bool headerLists(const QByteArray &header, const char *token)
 {
+    const QByteArray want = QByteArray(token).toLower();
     const QList<QByteArray> parts = header.toLower().split(',');
     foreach (QByteArray part, parts) {
-        if (part.trimmed().startsWith(token)) return true;
+        part = part.trimmed();
+        const int semi = part.indexOf(';');
+        if (semi >= 0) part = part.left(semi).trimmed();
+        if (part == want) return true;
     }
     return false;
 }
@@ -596,6 +600,15 @@ McpGrant mcpMakeGrant(const QString &name, bool enabled, const QString &token)
     return grant;
 }
 
+bool mcpParseReadOnly(const QString &text)
+{
+    const QString value = text.trimmed().toLower();
+    if (value == QLatin1String("false") || value == QLatin1String("0")
+        || value == QLatin1String("no") || value == QLatin1String("off"))
+        return false;
+    return true;
+}
+
 McpGrant mcpGrantFromIni(const QString &athleteName, const QString &iniPath)
 {
     McpGrant grant = mcpMakeGrant(athleteName, false, QString());
@@ -607,12 +620,8 @@ McpGrant mcpGrantFromIni(const QString &athleteName, const QString &iniPath)
     grant.enabled = ini.value(MCP_ATHLETE_ENABLED_KEY, false).toBool();
     grant.token = ini.value(MCP_ATHLETE_TOKEN_KEY).toString().trimmed();
     grant.readOnly = true;
-    if (ini.contains(MCP_ATHLETE_READONLY_KEY)) {
-        const QString text = ini.value(MCP_ATHLETE_READONLY_KEY).toString().trimmed().toLower();
-        if (text == QLatin1String("false") || text == QLatin1String("0")
-            || text == QLatin1String("no") || text == QLatin1String("off"))
-            grant.readOnly = false;
-    }
+    if (ini.contains(MCP_ATHLETE_READONLY_KEY))
+        grant.readOnly = mcpParseReadOnly(ini.value(MCP_ATHLETE_READONLY_KEY).toString());
     return grant;
 }
 
@@ -647,11 +656,11 @@ bool mcpTokensEqual(const QByteArray &a, const QByteArray &b)
 {
     if (a.isEmpty() || b.isEmpty()) return false;
     const int n = qMax(a.size(), b.size());
-    unsigned char diff = static_cast<unsigned char>(a.size() ^ b.size());
+    unsigned int diff = static_cast<unsigned int>(a.size()) ^ static_cast<unsigned int>(b.size());
     for (int i = 0; i < n; ++i) {
         const unsigned char ca = i < a.size() ? static_cast<unsigned char>(a.at(i)) : 0;
         const unsigned char cb = i < b.size() ? static_cast<unsigned char>(b.at(i)) : 0;
-        diff = static_cast<unsigned char>(diff | (ca ^ cb));
+        diff |= static_cast<unsigned int>(ca ^ cb);
     }
     return diff == 0;
 }
@@ -959,6 +968,10 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
         fillJson(out, 403, "Forbidden", body, false);
         return;
     }
+    if (!in.origin.trimmed().isEmpty()) {
+        out.echoOrigin = true;
+        out.origin = in.origin;
+    }
 
     if (in.method == "OPTIONS") {
         out.status = 204;
@@ -966,10 +979,6 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
         out.allowMethods = "POST, OPTIONS";
         out.allowHeaders = "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version";
         out.maxAge = "600";
-        if (!in.origin.trimmed().isEmpty()) {
-            out.echoOrigin = true;
-            out.origin = in.origin;
-        }
         return;
     }
 
@@ -1094,7 +1103,10 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
         return;
     }
     const QString protocolHeader = QString::fromUtf8(in.protocolHeader).trimmed();
-    if (protocolHeader != session.protocol) {
+    // MCP-Protocol-Version arrived in 2025-06-18. Clients on 2025-03-26 may omit it.
+    const bool protocolOk = protocolHeader == session.protocol
+        || (protocolHeader.isEmpty() && session.protocol == QLatin1String("2025-03-26"));
+    if (!protocolOk) {
         QJsonObject body;
         body.insert("error", QString("protocol version mismatch"));
         fillJson(out, 400, "Bad Request", body, false);
@@ -1142,8 +1154,8 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
         McpToolReply reply;
         if (!knownTool(toolName)) reply = errorReply(QString("unknown tool"));
         else if (readOnly && writeTool(toolName)) reply = errorReply(QString("read only"));
-        else if (!tools) reply = errorReply(QString("read tools are unavailable"));
-        else reply = tools->call(auth.athlete, toolName, arguments);
+        else if (!tools) reply = errorReply(QString("tools are unavailable"));
+        else reply = tools->call(auth.athlete, toolName, arguments, readOnly);
 
         QJsonObject item;
         item.insert("type", QString("text"));

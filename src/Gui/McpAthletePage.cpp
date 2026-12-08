@@ -21,13 +21,11 @@
 #include "Athlete.h"
 #include "Context.h"
 #include "McpAccess.h"
-#include "McpKeys.h"
 #include "McpService.h"
 #include "Settings.h"
 
 #include <QDir>
 #include <QFile>
-#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -48,7 +46,7 @@ McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(contex
     enabled->setChecked(appsettings->cvalue(athlete, GC_MCP_ENABLED, false).toBool());
 
     readOnly = new QCheckBox(tr("Read only"), this);
-    readOnly->setChecked(appsettings->cvalue(athlete, GC_MCP_READONLY, true).toBool());
+    readOnly->setChecked(mcpParseReadOnly(appsettings->cvalue(athlete, GC_MCP_READONLY, true).toString()));
     readOnly->setToolTip(tr("Checked by default. Uncheck to publish gc_write_snippet and gc_append_snippet for this athlete. Those tools still require confirm=true."));
 
     tokenEdit = new QLineEdit(this);
@@ -117,7 +115,7 @@ McpAthletePage::saveClicked()
     if (!problem.isEmpty()) {
         QMessageBox::warning(this, tr("MCP token"), problem);
         enabled->setChecked(appsettings->cvalue(athlete, GC_MCP_ENABLED, false).toBool());
-        readOnly->setChecked(appsettings->cvalue(athlete, GC_MCP_READONLY, true).toBool());
+        readOnly->setChecked(mcpParseReadOnly(appsettings->cvalue(athlete, GC_MCP_READONLY, true).toString()));
         tokenEdit->setText(appsettings->cvalue(athlete, GC_MCP_TOKEN, "").toString());
         return 0;
     }

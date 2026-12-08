@@ -683,8 +683,10 @@ main(int argc, char *argv[])
                 normalizedBind = QString("127.0.0.1");
             }
             mcpSettings->setValue("host", normalizedBind);
-            if (!mcpSettings->contains("port") || mcpSettings->value("port").toInt() <= 0)
+            const int mcpPort = mcpSettings->value("port").toInt();
+            if (!mcpSettings->contains("port") || mcpPort <= 0 || mcpPort > 65535)
                 mcpSettings->setValue("port", 12022);
+            mcpSettings->sync();
 
             if (mcpListener) mcpListener->close();
             mcpListener = new HttpListener(mcpSettings, new McpService(home, mcpSettings, application), application);
