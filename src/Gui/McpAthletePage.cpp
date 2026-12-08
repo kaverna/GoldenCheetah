@@ -24,18 +24,20 @@
 #include "McpService.h"
 #include "Settings.h"
 
+#include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QMessageBox>
-#include <QUuid>
+#include <QRandomGenerator>
 #include <QVBoxLayout>
 
 static QString newToken()
 {
-    QByteArray raw = QUuid::createUuid().toRfc4122();
-    raw += QUuid::createUuid().toRfc4122();
+    QByteArray raw(32, Qt::Uninitialized);
+    QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(raw.data()),
+                                          static_cast<qsizetype>(raw.size() / sizeof(quint32)));
     return QString::fromLatin1(raw.toHex());
 }
 
@@ -65,14 +67,15 @@ McpAthletePage::McpAthletePage(Context *context) : QWidget(NULL), context(contex
     const QString url = McpService::localUrl(library.absoluteFilePath("mcpserver.ini"));
     endpoint = new QLabel(url.isEmpty()
         ? tr("MCP stays off because mcpserver.ini is not bound to loopback.")
-        : tr("Endpoint: %1").arg(url), this);
+        : tr("Endpoint: %1 (listens only while at least one athlete has MCP enabled)").arg(url), this);
     endpoint->setWordWrap(true);
     endpoint->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     QLabel *help = new QLabel(tr("The token is stored in this athlete's config/athlete-private.ini. "
                                  "A client must send Authorization: Bearer and can access only this athlete. "
                                  "MCP listens on its own loopback port (default http://127.0.0.1:12022/mcp), "
-                                 "separate from the REST API on 12021. "
+                                 "separate from the REST API on 12021. The port opens only while at least one "
+                                 "athlete has MCP enabled (including after you save this page). "
                                  "Leave Read only checked for the five read tools. Uncheck it to also publish "
                                  "gc_write_snippet and gc_append_snippet, which write only under this athlete's "
                                  "snippets/ folder and require confirm=true on every call."), this);
@@ -127,5 +130,16 @@ McpAthletePage::saveClicked()
 
     const QString iniPath = context->athlete->home->config().absoluteFilePath("athlete-private.ini");
     QFile::setPermissions(iniPath, QFile::ReadOwner | QFile::WriteOwner);
+
+    QDir library(context->athlete->home->root());
+    library.cdUp();
+    const QString url = McpService::refreshListener(library, qApp);
+    if (endpoint) {
+        endpoint->setText(url.isEmpty()
+            ? (McpService::localUrl(library.absoluteFilePath("mcpserver.ini")).isEmpty()
+                ? tr("MCP stays off because mcpserver.ini is not bound to loopback.")
+                : tr("MCP is not listening. Enable MCP for at least one athlete to open the port."))
+            : tr("Endpoint: %1 (listens only while at least one athlete has MCP enabled)").arg(url));
+    }
     return 0;
 }

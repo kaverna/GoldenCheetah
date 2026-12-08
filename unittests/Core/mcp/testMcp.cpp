@@ -67,8 +67,10 @@ class TestMcp : public QObject
         void tokensEqual();
         void pathToken();
         void loopbackBind();
+        void hostHeader();
         void grantFile();
         void authorize();
+        void anyAthleteEnabled();
         void loadIgnoresStrayDirectories();
         void symlinksIgnored();
         void authGate();
@@ -76,6 +78,7 @@ class TestMcp : public QObject
         void emptyTokenAndBearerCase();
         void protocolAndMediaType();
         void sessionIsBoundToAthlete();
+        void sessionLimitPerAthlete();
         void pathTraversalAlone();
         void toolsStayOnAuthorizedAthlete();
         void fileAndListLimits();
@@ -86,6 +89,7 @@ class TestMcp : public QObject
         void readOnlyBlocksWriteTools();
         void writeToolsListedWhenUnlocked();
         void writeSnippetConfirmAndScope();
+        void jsonArrayIsInvalidRequest();
 };
 
 void TestMcp::tokensEqual()
@@ -110,6 +114,12 @@ void TestMcp::pathToken()
     QVERIFY(!mcpCheckPathToken(QString("../Ann"), "athlete", true).isEmpty());
     QVERIFY(!mcpCheckPathToken(QString("Ann/secret"), "filename", true).isEmpty());
     QVERIFY(!mcpCheckPathToken(QString(".."), "filename", true).isEmpty());
+    QVERIFY(!mcpCheckPathToken(QString("note.md:hidden"), "filename", true).isEmpty());
+    QVERIFY(!mcpCheckPathToken(QString("CON"), "filename", true).isEmpty());
+    QVERIFY(!mcpCheckPathToken(QString("nul.txt"), "filename", true).isEmpty());
+    QVERIFY(!mcpCheckPathToken(QString("bad|name.md"), "filename", true).isEmpty());
+    QVERIFY(!mcpCheckPathToken(QString("trailing."), "filename", true).isEmpty());
+    QCOMPARE(mcpCheckPathToken(QString("agent.md"), "filename", true), QString());
 }
 
 void TestMcp::loopbackBind()
@@ -136,6 +146,20 @@ void TestMcp::loopbackBind()
     QVERIFY(!mcpLoopbackBindAddress(QString(), normalized));
     QVERIFY(!mcpLoopbackBindAddress("192.168.1.20", normalized));
     QVERIFY(!mcpLoopbackBindAddress("::", normalized));
+}
+
+void TestMcp::hostHeader()
+{
+    QVERIFY(mcpHostHeaderAllowed(QByteArray()));
+    QVERIFY(mcpHostHeaderAllowed(QByteArray("127.0.0.1")));
+    QVERIFY(mcpHostHeaderAllowed(QByteArray("127.0.0.1:12022")));
+    QVERIFY(mcpHostHeaderAllowed(QByteArray("localhost")));
+    QVERIFY(mcpHostHeaderAllowed(QByteArray("LOCALHOST:12022")));
+    QVERIFY(mcpHostHeaderAllowed(QByteArray("[::1]")));
+    QVERIFY(mcpHostHeaderAllowed(QByteArray("[::1]:12022")));
+    QVERIFY(!mcpHostHeaderAllowed(QByteArray("evil.example")));
+    QVERIFY(!mcpHostHeaderAllowed(QByteArray("evil.example:12022")));
+    QVERIFY(!mcpHostHeaderAllowed(QByteArray("192.168.1.20:12022")));
 }
 
 void TestMcp::grantFile()
@@ -226,6 +250,25 @@ static bool writeBytes(const QString &path, const QByteArray &data)
     return file.write(data) == data.size();
 }
 
+void TestMcp::anyAthleteEnabled()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QDir root(dir.path());
+    QVERIFY(root.mkpath("Ann/cache"));
+    QVERIFY(root.mkpath("Ann/config"));
+    // New athletes may not have rideDB.json yet.
+    QVERIFY(!mcpAnyAthleteEnabled(dir.path()));
+
+    QVERIFY(writeBytes(root.filePath("Ann/config/athlete-private.ini"),
+                       QByteArray("[mcp]\nenabled=false\ntoken=") + kTokenA + "\n"));
+    QVERIFY(!mcpAnyAthleteEnabled(dir.path()));
+
+    QVERIFY(writeBytes(root.filePath("Ann/config/athlete-private.ini"),
+                       QByteArray("[mcp]\nenabled=true\ntoken=") + kTokenA + "\n"));
+    QVERIFY(mcpAnyAthleteEnabled(dir.path()));
+}
+
 void TestMcp::symlinksIgnored()
 {
     QTemporaryDir dir;
@@ -313,6 +356,12 @@ void TestMcp::authGate()
     get.method = "GET";
     handleMcp(get, grants, sessions, &sink, "test", out);
     QCOMPARE(out.status, 405);
+
+    McpInbound badHost = post(QByteArray("Bearer ") + kTokenA, initBody());
+    badHost.host = "evil.example:12022";
+    handleMcp(badHost, grants, sessions, &sink, "test", out);
+    QCOMPARE(out.status, 403);
+    QVERIFY(out.body.contains("Host must be a loopback address"));
 }
 
 void TestMcp::sessionIsBoundToAthlete()
@@ -349,6 +398,52 @@ void TestMcp::sessionIsBoundToAthlete()
     QVERIFY(out.body.isEmpty());
 }
 
+void TestMcp::sessionLimitPerAthlete()
+{
+    QList<McpGrant> grants;
+    grants << mcpMakeGrant("Ann", true, kTokenA) << mcpMakeGrant("Zoe", true, kTokenB);
+    McpSessionTable sessions;
+    RecordingSink sink;
+
+    QByteArray firstAnn;
+    for (int i = 0; i < 33; ++i) {
+        McpOutbound out;
+        handleMcp(post(QByteArray("Bearer ") + kTokenA, initBody()), grants, sessions, &sink, "test", out);
+        QCOMPARE(out.status, 200);
+        QVERIFY(!out.session.isEmpty());
+        if (i == 0) firstAnn = out.session;
+    }
+    QCOMPARE(sessions.countForAthlete(QString("Ann")), 32);
+    QVERIFY(sessions.countForAthlete(QString("Ann")) <= 32);
+
+    McpOutbound zoeOut;
+    handleMcp(post(QByteArray("Bearer ") + kTokenB, initBody()), grants, sessions, &sink, "test", zoeOut);
+    QCOMPARE(zoeOut.status, 200);
+    QCOMPARE(sessions.countForAthlete(QString("Zoe")), 1);
+
+    McpOutbound stale;
+    const QByteArray call = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}";
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, call, firstAnn, "2025-06-18"),
+              grants, sessions, &sink, "test", stale);
+    QCOMPARE(stale.status, 404);
+
+    handleMcp(post(QByteArray("Bearer ") + kTokenB, call, zoeOut.session, "2025-06-18"),
+              grants, sessions, &sink, "test", stale);
+    QCOMPARE(stale.status, 200);
+}
+
+void TestMcp::jsonArrayIsInvalidRequest()
+{
+    QList<McpGrant> grants;
+    grants << mcpMakeGrant("Ann", true, kTokenA);
+    McpSessionTable sessions;
+    RecordingSink sink;
+    McpOutbound out;
+    handleMcp(post(QByteArray("Bearer ") + kTokenA, "[]"), grants, sessions, &sink, "test", out);
+    QCOMPARE(out.status, 400);
+    QCOMPARE(bodyObject(out).value("error").toObject().value("code").toInt(), -32600);
+}
+
 void TestMcp::toolsStayOnAuthorizedAthlete()
 {
     QTemporaryDir dir;
@@ -358,6 +453,7 @@ void TestMcp::toolsStayOnAuthorizedAthlete()
     QVERIFY(root.mkpath("Ann/config"));
     QVERIFY(root.mkpath("Ann/cache"));
     QVERIFY(root.mkpath("Zoe/activities"));
+    QVERIFY(root.mkpath("Zoe/config"));
     QVERIFY(root.mkpath("Zoe/cache"));
 
     QFile ride(root.filePath("Ann/cache/rideDB.json"));
@@ -473,7 +569,9 @@ void TestMcp::originPolicy()
         "ftp://127.0.0.1/",
         "ws://127.0.0.1/mcp",
         "http://evil.example",
-        "http://127.0.0.1.evil.example"
+        "http://127.0.0.1.evil.example",
+        "http://evil@localhost",
+        "http://user:pass@127.0.0.1"
     };
     for (unsigned i = 0; i < sizeof(denied) / sizeof(denied[0]); ++i) {
         McpSessionTable sessions;
@@ -665,24 +763,37 @@ void TestMcp::fileAndListLimits()
     QDir root(dir.path());
     QVERIFY(root.mkpath("Ann/activities"));
     QVERIFY(root.mkpath("Ann/config"));
-    QVERIFY(writeBytes(root.filePath("Ann/activities/exact.json"), QByteArray(1024 * 1024, 'A')));
-    QByteArray over(1024 * 1024 + 1, 'B');
+    QVERIFY(writeBytes(root.filePath("Ann/activities/exact.json"), QByteArray(8 * 1024 * 1024, 'A')));
+    QByteArray over(8 * 1024 * 1024 + 1, 'B');
     over.replace(0, 16, "SECRET-OVERSIZED");
     QVERIFY(writeBytes(root.filePath("Ann/activities/over.json"), over));
-    QVERIFY(writeBytes(root.filePath("Ann/config/power.zones"), over));
+    QByteArray zoneOver(1024 * 1024 + 1, 'C');
+    zoneOver.replace(0, 16, "SECRET-OVERSIZED");
+    QVERIFY(writeBytes(root.filePath("Ann/config/power.zones"), zoneOver));
+    QByteArray binary;
+    binary.append("FIT");
+    binary.append('\0');
+    binary.append("x");
+    QVERIFY(writeBytes(root.filePath("Ann/activities/ride.fit"), binary));
 
     QJsonObject exactArgs;
     exactArgs.insert("filename", QString("exact.json"));
     const McpToolReply exact = mcpReadOnly(dir.path(), "Ann", "gc_get_activity", exactArgs);
     QVERIFY(!exact.isError);
-    QCOMPARE(toolPayload(exact).value("text").toString().size(), 1024 * 1024);
+    QCOMPARE(toolPayload(exact).value("text").toString().size(), 8 * 1024 * 1024);
 
     QJsonObject overArgs;
     overArgs.insert("filename", QString("over.json"));
     const McpToolReply tooBig = mcpReadOnly(dir.path(), "Ann", "gc_get_activity", overArgs);
     QVERIFY(tooBig.isError);
-    QVERIFY(tooBig.text.contains("1 MiB"));
+    QVERIFY(tooBig.text.contains("8 MiB"));
     QVERIFY(!tooBig.text.contains("SECRET-OVERSIZED"));
+
+    QJsonObject fitArgs;
+    fitArgs.insert("filename", QString("ride.fit"));
+    const McpToolReply fit = mcpReadOnly(dir.path(), "Ann", "gc_get_activity", fitArgs);
+    QVERIFY(fit.isError);
+    QVERIFY(fit.text.contains("binary"));
 
     QJsonObject zoneArgs;
     zoneArgs.insert("type", QString("power"));
@@ -695,7 +806,7 @@ void TestMcp::fileAndListLimits()
     const McpToolReply listed = mcpReadOnly(dir.path(), "Ann", "gc_list_activities", listArgs);
     QVERIFY(!listed.isError);
     const QJsonObject listedObject = toolPayload(listed);
-    QCOMPARE(listedObject.value("activities").toArray().size(), 2);
+    QCOMPARE(listedObject.value("activities").toArray().size(), 3);
     QVERIFY(!listedObject.value("truncated").toBool());
 
     QTemporaryDir manyDir;
@@ -711,6 +822,8 @@ void TestMcp::fileAndListLimits()
     const QJsonObject fullObject = toolPayload(full);
     QCOMPARE(fullObject.value("activities").toArray().size(), 5000);
     QVERIFY(!fullObject.value("truncated").toBool());
+    QCOMPARE(fullObject.value("activities").toArray().first().toObject().value("name").toString(),
+             QString("a4999.json"));
 
     QVERIFY(writeBytes(manyRoot.filePath("Ann/activities/a5000.json"), "{}\n"));
     const McpToolReply capped = mcpReadOnly(manyDir.path(), "Ann", "gc_list_activities", QJsonObject());
@@ -719,8 +832,8 @@ void TestMcp::fileAndListLimits()
     const QJsonArray rows = cappedObject.value("activities").toArray();
     QCOMPARE(rows.size(), 5000);
     QVERIFY(cappedObject.value("truncated").toBool());
-    QCOMPARE(rows.first().toObject().value("name").toString(), QString("a0000.json"));
-    QCOMPARE(rows.last().toObject().value("name").toString(), QString("a4999.json"));
+    QCOMPARE(rows.first().toObject().value("name").toString(), QString("a5000.json"));
+    QCOMPARE(rows.last().toObject().value("name").toString(), QString("a0001.json"));
 }
 
 void TestMcp::zoneAndMeasureNames()

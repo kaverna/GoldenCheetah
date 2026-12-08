@@ -50,6 +50,7 @@ struct McpSession {
 struct McpInbound {
     QByteArray method;
     QByteArray origin;
+    QByteArray host;
     QByteArray authorization;
     QByteArray accept;
     QByteArray contentType;
@@ -93,6 +94,8 @@ class McpSessionTable {
         QString issue(const QString &athlete, const QString &protocol);
         bool lookup(const QString &id, McpSession &out) const;
         void clear();
+        int count() const;
+        int countForAthlete(const QString &athlete) const;
 
     private:
         mutable QMutex mutex;
@@ -104,11 +107,15 @@ McpGrant mcpMakeGrant(const QString &name, bool enabled, const QString &token);
 // Default true. Only false/0/no/off (any case) unlock writes.
 bool mcpParseReadOnly(const QString &text);
 McpGrant mcpGrantFromIni(const QString &athleteName, const QString &iniPath);
-// Athlete folders under `athletesRoot` that contain cache/rideDB.json.
-// Tokens are read from config/athlete-private.ini. There is no global token.
+// Athlete folders under `athletesRoot` that contain config/ and cache/
+// (rideDB.json is not required). Tokens come from athlete-private.ini.
 QList<McpGrant> mcpLoadAthleteGrants(const QString &athletesRoot);
+// True when at least one grant has enabled=true (token may still be empty).
+bool mcpAnyAthleteEnabled(const QString &athletesRoot);
 bool mcpTokensEqual(const QByteArray &a, const QByteArray &b);
 bool mcpLoopbackBindAddress(const QString &host, QString &normalized);
+// Empty Host is allowed. Non-empty must be loopback (optional :port / [IPv6]).
+bool mcpHostHeaderAllowed(const QByteArray &hostHeader);
 // Printed endpoint. A missing file defaults to http://127.0.0.1:12022/mcp
 // (dedicated MCP port; not the REST API on 12021).
 // Empty when the host is not loopback or the port is unusable.

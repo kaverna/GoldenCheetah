@@ -82,10 +82,8 @@ QApplication *application;
 
 #ifdef GC_WANT_HTTP
 #include "APIWebService.h"
-#include "McpAccess.h"
 #include "McpService.h"
 HttpListener *listener = NULL;
-HttpListener *mcpListener = NULL;
 #endif
 
 // R is not multithreaded, has a single instance that we setup at startup.
@@ -102,7 +100,7 @@ void terminate(int code)
 {
 #ifdef GC_WANT_HTTP
     if (listener) listener->close();
-    if (mcpListener) mcpListener->close();
+    McpService::stopListener();
 #endif
 
     // tidy up static stuff (our globals) that are not tied
@@ -394,7 +392,6 @@ main(int argc, char *argv[])
     //
 #ifdef GC_WANT_HTTP
     listener = NULL;
-    mcpListener = NULL;
 #endif
 
 #ifdef GC_WANT_X11
@@ -667,32 +664,6 @@ main(int argc, char *argv[])
             }
         };
 
-        // Dedicated MCP listener (mcpserver.ini). Independent of the REST API.
-        // Always loopback. Per-athlete bearer in athlete-private.ini scopes every call.
-        auto startMcpListener = [&]() {
-            QString mcpini = home.absolutePath() + "/mcpserver.ini";
-            ensureHttpIni(mcpini, ":webservice/mcpserver.ini");
-
-            QSettings *mcpSettings = new QSettings(mcpini, QSettings::IniFormat, application);
-            QString bindHost = mcpSettings->value("host").toString();
-            QString normalizedBind;
-            if (!mcpLoopbackBindAddress(bindHost, normalizedBind)) {
-                qWarning() << "GoldenCheetah MCP host is not loopback ("
-                           << (bindHost.isEmpty() ? QString("any") : bindHost)
-                           << "); forcing 127.0.0.1";
-                normalizedBind = QString("127.0.0.1");
-            }
-            mcpSettings->setValue("host", normalizedBind);
-            const int mcpPort = mcpSettings->value("port").toInt();
-            if (!mcpSettings->contains("port") || mcpPort <= 0 || mcpPort > 65535)
-                mcpSettings->setValue("port", 12022);
-            mcpSettings->sync();
-
-            if (mcpListener) mcpListener->close();
-            mcpListener = new HttpListener(mcpSettings, new McpService(home, mcpSettings, application), application);
-            if (nogui) qDebug() << "MCP endpoint:" << McpService::localUrl(mcpini);
-        };
-
         // The API server offers webservices (default port 12021, see httpserver.ini)
         // This is to enable integration with R and similar. MCP is NOT on this port.
         if (appsettings->value(NULL, GC_START_HTTP, false).toBool() || server) {
@@ -730,7 +701,6 @@ main(int argc, char *argv[])
             }
 
             listener=new HttpListener(settings,new APIWebService(home, corsOrigins, application),application);
-            startMcpListener();
 
             // if not going on to launch a gui...
             if (nogui) {
@@ -742,14 +712,18 @@ main(int argc, char *argv[])
                 // stop web server if running
                 qDebug()<<"Stopping GoldenCheetah API web-services...";
                 if (listener) listener->close();
-                if (mcpListener) mcpListener->close();
+                McpService::stopListener();
 
                 // and done
                 terminate(0);
             }
-        } else {
-            // GUI without REST API: still offer MCP on its own loopback port.
-            startMcpListener();
+        }
+
+        // MCP opens its own loopback port only while at least one athlete opted in.
+        {
+            const QString mcpUrl = McpService::refreshListener(home, application);
+            if (nogui && !mcpUrl.isEmpty())
+                qDebug() << "MCP endpoint:" << mcpUrl;
         }
 #endif
 

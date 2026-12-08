@@ -23,6 +23,7 @@
 #include "McpAccess.h"
 #include <QDir>
 
+class HttpListener;
 class QSettings;
 
 // Streamable HTTP MCP endpoint (POST /mcp) on its own loopback listener
@@ -31,7 +32,8 @@ class QSettings;
 // own bearer token; a token can access only that athlete. mcp/readonly
 // defaults to true (read tools only). When false, gc_write_snippet and
 // gc_append_snippet are published and still require confirm=true under
-// snippets/. GET (SSE) is not implemented.
+// snippets/. The TCP listener starts only while at least one athlete has
+// mcp/enabled. GET (SSE) is not implemented.
 class McpService : public HttpRequestHandler, public McpToolSink
 {
 
@@ -44,6 +46,12 @@ class McpService : public HttpRequestHandler, public McpToolSink
                           const QJsonObject &arguments, bool readOnly) override;
         // Empty when mcpserver.ini does not bind a loopback address.
         static QString localUrl(const QString &iniPath);
+        // Start the loopback listener when any athlete has mcp/enabled; stop
+        // otherwise. Creates mcpserver.ini only when starting. Rewrites host/port
+        // in that file only when they need correction (preserves comments).
+        static QString refreshListener(const QDir &athletesRoot, QObject *parent=NULL);
+        static void stopListener();
+        static bool isListening();
 
     private:
 
@@ -53,6 +61,8 @@ class McpService : public HttpRequestHandler, public McpToolSink
         QDir home;
         QString bindHost;
         McpSessionTable sessions;
+
+        static HttpListener *s_listener;
 };
 
 #endif

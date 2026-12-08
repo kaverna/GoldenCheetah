@@ -39,8 +39,11 @@
 namespace {
 
 const int kMaxFileBytes = 1024 * 1024;
+const int kMaxActivityBytes = 8 * 1024 * 1024;
 const int kMaxSnippetBytes = 64 * 1024;
 const int kMaxListEntries = 5000;
+const int kMaxSessionsPerAthlete = 32;
+const int kMaxSessionsGlobal = 256;
 const char *kProtocols[] = { "2025-03-26", "2025-06-18" };
 
 QJsonObject stringProp(const char *description)
@@ -60,7 +63,7 @@ QJsonObject makeTool(const char *name, const char *description, const QJsonObjec
     schema.insert("additionalProperties", false);
     if (!required.isEmpty()) {
         QJsonArray req;
-        foreach (const QString &item, required) req.append(item);
+        for (const QString &item : required) req.append(item);
         schema.insert("required", req);
     }
 
@@ -110,7 +113,7 @@ QJsonArray toolCatalog(bool readOnly)
     activityProps.insert("filename", stringProp("Activity file name in the athlete's activities folder. No directories."));
     tools.append(makeTool(
         "gc_get_activity",
-        "Read one activity file for the authenticated athlete. Same files as GET /<athlete>/activity/<filename> on the REST API; this slice returns the file text rather than a converted export.",
+        "Read one UTF-8 activity file for the authenticated athlete (at most 8 MiB). Binary files such as .fit are refused. Same paths as GET /<athlete>/activity/<filename> on the REST API; this slice returns file text rather than a converted export.",
         activityProps, QStringList() << "filename"));
 
     QJsonObject zoneProps;
@@ -160,7 +163,7 @@ bool knownTool(const QString &name)
 
 bool grantIsReadOnly(const QList<McpGrant> &grants, const QString &athlete)
 {
-    foreach (const McpGrant &grant, grants) {
+    for (const McpGrant &grant : grants) {
         if (grant.name == athlete) return grant.readOnly;
     }
     return true;
@@ -206,6 +209,7 @@ bool originAllowed(const QByteArray &origin)
     if (origin.trimmed().isEmpty()) return true;
     QUrl url(QString::fromUtf8(origin));
     if (!url.isValid()) return false;
+    if (!url.userInfo().isEmpty()) return false;
     const QString scheme = url.scheme().toLower();
     if (scheme != "http" && scheme != "https") return false;
     const QString host = url.host().toLower();
@@ -216,7 +220,7 @@ bool headerLists(const QByteArray &header, const char *token)
 {
     const QByteArray want = QByteArray(token).toLower();
     const QList<QByteArray> parts = header.toLower().split(',');
-    foreach (QByteArray part, parts) {
+    for (QByteArray part : parts) {
         part = part.trimmed();
         const int semi = part.indexOf(';');
         if (semi >= 0) part = part.left(semi).trimmed();
@@ -328,18 +332,27 @@ bool athleteDirectory(const QString &athletesRoot, const QString &athlete, QStri
     return directChild(rootCanon, root.absoluteFilePath(athlete), dir, error);
 }
 
-bool readCapped(const QString &path, QString &text, QString &error)
+bool readCapped(const QString &path, QString &text, QString &error, int maxBytes = kMaxFileBytes)
 {
     QFile file(path);
     if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
         error = QString("not found");
         return false;
     }
-    if (file.size() > kMaxFileBytes) {
-        error = QString("file is larger than 1 MiB");
+    const QByteArray raw = file.read(static_cast<qint64>(maxBytes) + 1);
+    if (raw.size() > maxBytes) {
+        error = QString("file is larger than %1 MiB").arg(maxBytes / (1024 * 1024));
         return false;
     }
-    text = QString::fromUtf8(file.readAll());
+    if (raw.contains('\0')) {
+        error = QString("binary file is not supported");
+        return false;
+    }
+    text = QString::fromUtf8(raw);
+    if (text.toUtf8() != raw) {
+        error = QString("file is not valid UTF-8");
+        return false;
+    }
     return true;
 }
 
@@ -427,11 +440,15 @@ bool prepareSnippet(const QString &athleteDir, const QString &filename, QString 
     }
     if (!snippetsInfo.exists()) {
         if (!QDir(athleteCanon).mkdir(QString("snippets"))) {
-            error = QString("write failed");
-            return false;
+            snippetsInfo.setFile(snippetsPath);
+            if (!snippetsInfo.exists() || !snippetsInfo.isDir() || snippetsInfo.isSymLink()) {
+                error = QString("write failed");
+                return false;
+            }
+        } else {
+            QFile::setPermissions(snippetsPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            snippetsInfo.setFile(snippetsPath);
         }
-        QFile::setPermissions(snippetsPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-        snippetsInfo.setFile(snippetsPath);
     }
     if (snippetsInfo.isSymLink() || !snippetsInfo.isDir()) {
         error = QString("invalid path");
@@ -565,12 +582,29 @@ QString McpSessionTable::issue(const QString &athlete, const QString &protocol)
     id.remove(QLatin1Char('}'));
 
     QMutexLocker lock(&mutex);
+    int owned = 0;
+    for (const QString &existing : order) {
+        if (sessions.value(existing).athlete == athlete) ++owned;
+    }
+    while (owned >= kMaxSessionsPerAthlete) {
+        for (int i = 0; i < order.size(); ++i) {
+            const QString oldId = order.at(i);
+            if (sessions.value(oldId).athlete != athlete) continue;
+            order.removeAt(i);
+            sessions.remove(oldId);
+            --owned;
+            break;
+        }
+    }
+    while (order.size() >= kMaxSessionsGlobal) {
+        sessions.remove(order.takeFirst());
+    }
+
     McpSession session;
     session.athlete = athlete;
     session.protocol = protocol;
     sessions.insert(id, session);
     order.append(id);
-    while (order.size() > 256) sessions.remove(order.takeFirst());
     return id;
 }
 
@@ -588,6 +622,22 @@ void McpSessionTable::clear()
     QMutexLocker lock(&mutex);
     sessions.clear();
     order.clear();
+}
+
+int McpSessionTable::count() const
+{
+    QMutexLocker lock(&mutex);
+    return sessions.size();
+}
+
+int McpSessionTable::countForAthlete(const QString &athlete) const
+{
+    QMutexLocker lock(&mutex);
+    int n = 0;
+    for (QHash<QString, McpSession>::const_iterator it = sessions.constBegin(); it != sessions.constEnd(); ++it) {
+        if (it.value().athlete == athlete) ++n;
+    }
+    return n;
 }
 
 McpGrant mcpMakeGrant(const QString &name, bool enabled, const QString &token)
@@ -625,6 +675,14 @@ McpGrant mcpGrantFromIni(const QString &athleteName, const QString &iniPath)
     return grant;
 }
 
+bool mcpAnyAthleteEnabled(const QString &athletesRoot)
+{
+    for (const McpGrant &grant : mcpLoadAthleteGrants(athletesRoot)) {
+        if (grant.enabled) return true;
+    }
+    return false;
+}
+
 QList<McpGrant> mcpLoadAthleteGrants(const QString &athletesRoot)
 {
     QList<McpGrant> grants;
@@ -633,12 +691,13 @@ QList<McpGrant> mcpLoadAthleteGrants(const QString &athletesRoot)
     if (rootCanon.isEmpty() || !root.exists()) return grants;
 
     const QStringList names = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    foreach (const QString &name, names) {
+    for (const QString &name : names) {
         if (!mcpCheckPathToken(name, QString("athlete"), true).isEmpty()) continue;
         QString athleteDir;
         QString error;
         if (!directChild(rootCanon, root.absoluteFilePath(name), athleteDir, error)) continue;
-        if (!QFileInfo(athleteDir + "/cache/rideDB.json").isFile()) continue;
+        // Official athletes have config/ and cache/ even before rideDB.json exists.
+        if (!QDir(athleteDir + "/config").exists() || !QDir(athleteDir + "/cache").exists()) continue;
 
         const QString iniPath = athleteDir + "/config/athlete-private.ini";
         QFileInfo iniInfo(iniPath);
@@ -686,6 +745,26 @@ bool mcpLoopbackBindAddress(const QString &host, QString &normalized)
     return false;
 }
 
+bool mcpHostHeaderAllowed(const QByteArray &hostHeader)
+{
+    QString value = QString::fromUtf8(hostHeader).trimmed();
+    if (value.isEmpty()) return true;
+    if (value.startsWith(QLatin1Char('['))) {
+        const int close = value.indexOf(QLatin1Char(']'));
+        if (close < 0) return false;
+        value = value.left(close + 1);
+    } else {
+        const int colon = value.lastIndexOf(QLatin1Char(':'));
+        if (colon > 0) {
+            bool ok = false;
+            value.mid(colon + 1).toInt(&ok);
+            if (ok) value = value.left(colon);
+        }
+    }
+    QString normalized;
+    return mcpLoopbackBindAddress(value, normalized);
+}
+
 QString mcpLocalUrl(const QString &iniPath)
 {
     // Dedicated MCP listener (mcpserver.ini). Default port 12022 — not the REST API.
@@ -718,7 +797,7 @@ McpAuth authorizeBearer(const QList<McpGrant> &grants, const QByteArray &present
     auth.ambiguous = false;
 
     QStringList matches;
-    foreach (const McpGrant &grant, grants) {
+    for (const McpGrant &grant : grants) {
         if (!grant.enabled || grant.name.isEmpty()) continue;
         auth.anyEnabled = true;
         if (grant.token.isEmpty()) continue;
@@ -728,6 +807,23 @@ McpAuth authorizeBearer(const QList<McpGrant> &grants, const QByteArray &present
     if (matches.size() > 1) auth.ambiguous = true;
     else if (matches.size() == 1) auth.athlete = matches.first();
     return auth;
+}
+
+bool windowsReservedFileName(const QString &value)
+{
+    QString stem = value;
+    const int dot = stem.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0) stem = stem.left(dot);
+    stem = stem.toUpper();
+    static const char *const reserved[] = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+    for (unsigned i = 0; i < sizeof(reserved) / sizeof(reserved[0]); ++i) {
+        if (stem == QLatin1String(reserved[i])) return true;
+    }
+    return false;
 }
 
 QString mcpCheckPathToken(const QString &value, const QString &label, bool required)
@@ -753,6 +849,17 @@ QString mcpCheckPathToken(const QString &value, const QString &label, bool requi
     if (value.size() > 128) return QString("%1 is too long").arg(label);
     for (int i = 0; i < value.size(); ++i) {
         if (value.at(i).category() == QChar::Other_Control) return QString("%1 contains a control character").arg(label);
+    }
+    if (label.compare(QLatin1String("filename"), Qt::CaseInsensitive) == 0) {
+        if (value.endsWith(QLatin1Char('.')) || value.endsWith(QLatin1Char(' ')))
+            return QString("%1 has a trailing dot or space").arg(label);
+        for (int i = 0; i < value.size(); ++i) {
+            const QChar c = value.at(i);
+            if (c == QLatin1Char('<') || c == QLatin1Char('>') || c == QLatin1Char(':') || c == QLatin1Char('"')
+                || c == QLatin1Char('|') || c == QLatin1Char('?') || c == QLatin1Char('*'))
+                return QString("%1 contains an unsupported character").arg(label);
+        }
+        if (windowsReservedFileName(value)) return QString("%1 is a reserved name").arg(label);
     }
     return QString();
 }
@@ -813,8 +920,8 @@ McpToolReply mcpDispatch(const QString &athletesRoot, const QString &athlete, co
         bool truncated = false;
         if (activities.exists()) {
             const QString base = activities.canonicalPath();
-            const QStringList files = activities.entryList(QDir::Files, QDir::Name);
-            foreach (const QString &fileName, files) {
+            const QStringList files = activities.entryList(QDir::Files, QDir::Name | QDir::Reversed);
+            for (const QString &fileName : files) {
                 if (rows.size() >= kMaxListEntries) {
                     truncated = true;
                     break;
@@ -849,7 +956,7 @@ McpToolReply mcpDispatch(const QString &athletesRoot, const QString &athlete, co
         QString canon;
         if (!directChild(base, activities.absoluteFilePath(filename), canon, error)) return errorReply(error);
         QString text;
-        if (!readCapped(canon, text, error)) return errorReply(error);
+        if (!readCapped(canon, text, error, kMaxActivityBytes)) return errorReply(error);
         QJsonObject payload;
         payload.insert("athlete", athlete);
         payload.insert("filename", filename);
@@ -893,7 +1000,7 @@ McpToolReply mcpDispatch(const QString &athletesRoot, const QString &athlete, co
             QJsonArray groups;
             if (config.exists()) {
                 const QStringList files = config.entryList(QStringList() << "*measures.json", QDir::Files, QDir::Name);
-                foreach (const QString &fileName, files) {
+                for (const QString &fileName : files) {
                     QString canon;
                     QString fileError;
                     if (!directChild(base, config.absoluteFilePath(fileName), canon, fileError)) continue;
@@ -968,6 +1075,12 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
         fillJson(out, 403, "Forbidden", body, false);
         return;
     }
+    if (!mcpHostHeaderAllowed(in.host)) {
+        QJsonObject body;
+        body.insert("error", QString("Host must be a loopback address"));
+        fillJson(out, 403, "Forbidden", body, false);
+        return;
+    }
     if (!in.origin.trimmed().isEmpty()) {
         out.echoOrigin = true;
         out.origin = in.origin;
@@ -1027,11 +1140,11 @@ void handleMcp(const McpInbound &in, const QList<McpGrant> &grants, McpSessionTa
 
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(in.body, &parseError);
-    if (parseError.error != QJsonParseError::NoError || document.isArray()) {
+    if (parseError.error != QJsonParseError::NoError) {
         fillJson(out, 400, "Bad Request", rpcError(QJsonValue(), -32700, QString("parse error")), false);
         return;
     }
-    if (!document.isObject()) {
+    if (document.isArray() || !document.isObject()) {
         fillJson(out, 400, "Bad Request", rpcError(QJsonValue(), -32600, QString("invalid request")), false);
         return;
     }

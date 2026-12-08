@@ -1,4 +1,4 @@
-QT += testlib core network
+QT += testlib core
 QT -= gui
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
