@@ -1,12 +1,20 @@
 #include "McpAccess.h"
 #include "McpKeys.h"
+#include "McpService.h"
 
+#include <QAbstractSocket>
+#include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -90,6 +98,7 @@ class TestMcp : public QObject
         void writeToolsListedWhenUnlocked();
         void writeSnippetConfirmAndScope();
         void jsonArrayIsInvalidRequest();
+        void httpListenerIntegration();
 };
 
 void TestMcp::tokensEqual()
@@ -1405,6 +1414,207 @@ void TestMcp::writeSnippetConfirmAndScope()
     QCOMPARE(readFile(ride), QString("RIDE\n"));
     QVERIFY(!QFile::exists(root.filePath("Ann/notes")));
     QVERIFY(!QFile::exists(root.filePath("Zoe/notes")));
+}
+
+struct McpListenerGuard {
+    ~McpListenerGuard() { McpService::stopListener(); }
+};
+
+static quint16 freeLoopbackPort()
+{
+    QTcpServer probe;
+    if (!probe.listen(QHostAddress::LocalHost, 0)) return 0;
+    const quint16 port = probe.serverPort();
+    probe.close();
+    return port;
+}
+
+static bool writeMcpServerIni(const QString &path, quint16 port, int maxRequestSize)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    const QByteArray body =
+        QByteArray("host=127.0.0.1\nport=") + QByteArray::number(port)
+        + "\nminThreads=1\nmaxThreads=2\ncleanupInterval=1000\nreadTimeout=5000\nmaxRequestSize="
+        + QByteArray::number(maxRequestSize) + "\nmaxMultiPartSize=1000000\n";
+    return file.write(body) == body.size();
+}
+
+static QByteArray rawHttpExchange(const QString &host, quint16 port, const QByteArray &request, int timeoutMs = 5000)
+{
+    QTcpSocket socket;
+    socket.connectToHost(host, port);
+    if (!socket.waitForConnected(timeoutMs)) return QByteArray();
+    if (socket.write(request) != request.size()) return QByteArray();
+    if (!socket.waitForBytesWritten(timeoutMs)) return QByteArray();
+
+    QByteArray response;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (socket.waitForReadyRead(50)) response += socket.readAll();
+        if (response.contains("\r\n\r\n")) {
+            const int headerEnd = response.indexOf("\r\n\r\n");
+            const QByteArray headers = response.left(headerEnd).toLower();
+            int contentLength = 0;
+            const int cl = headers.indexOf("\ncontent-length:");
+            const int clStart = (cl >= 0) ? cl + 16 : (headers.startsWith("content-length:") ? 15 : -1);
+            if (clStart >= 0) {
+                const int lineEnd = headers.indexOf("\r\n", clStart);
+                contentLength = headers.mid(clStart, lineEnd > clStart ? lineEnd - clStart : -1).trimmed().toInt();
+            }
+            const int bodyStart = headerEnd + 4;
+            if (response.size() >= bodyStart + contentLength) break;
+        }
+        if (socket.state() != QAbstractSocket::ConnectedState) {
+            response += socket.readAll();
+            break;
+        }
+    }
+    response += socket.readAll();
+    return response;
+}
+
+static int httpStatus(const QByteArray &response)
+{
+    if (!response.startsWith("HTTP/1.")) return 0;
+    const int sp1 = response.indexOf(' ');
+    if (sp1 < 0) return 0;
+    return response.mid(sp1 + 1, 3).toInt();
+}
+
+static QByteArray httpHeaderValue(const QByteArray &response, const QByteArray &name)
+{
+    const int headerEnd = response.indexOf("\r\n\r\n");
+    if (headerEnd < 0) return QByteArray();
+    const QByteArray headers = response.left(headerEnd);
+    const QByteArray want = name.toLower() + ":";
+    int pos = 0;
+    while (pos < headers.size()) {
+        const int lineEnd = headers.indexOf("\r\n", pos);
+        const QByteArray line = lineEnd < 0 ? headers.mid(pos) : headers.mid(pos, lineEnd - pos);
+        if (line.toLower().startsWith(want)) return line.mid(want.size()).trimmed();
+        if (lineEnd < 0) break;
+        pos = lineEnd + 2;
+    }
+    return QByteArray();
+}
+
+void TestMcp::httpListenerIntegration()
+{
+    McpListenerGuard guard;
+    McpService::stopListener();
+    QVERIFY(!McpService::isListening());
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QDir root(dir.path());
+    QVERIFY(makeAthlete(root, "Ann"));
+    QVERIFY(writeBytes(root.filePath("Ann/config/athlete-private.ini"),
+                       QByteArray("[mcp]\nenabled=false\ntoken=") + kTokenA + "\nreadonly=true\n"));
+
+    const quint16 port = freeLoopbackPort();
+    QVERIFY(port > 0);
+    const QString iniPath = root.filePath("mcpserver.ini");
+    QVERIFY(writeMcpServerIni(iniPath, port, 4096));
+
+    QCOMPARE(McpService::refreshListener(QDir(dir.path())), QString());
+    QVERIFY(!McpService::isListening());
+
+    QVERIFY(writeBytes(root.filePath("Ann/config/athlete-private.ini"),
+                       QByteArray("[mcp]\nenabled=true\ntoken=") + kTokenA + "\nreadonly=true\n"));
+    const QString url = McpService::refreshListener(QDir(dir.path()));
+    QCOMPARE(url, QString("http://127.0.0.1:%1/mcp").arg(port));
+    QVERIFY(McpService::isListening());
+
+    const QByteArray initReqBody = initBody();
+    const QByteArray initReq =
+        "POST /mcp HTTP/1.1\r\n"
+        "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n"
+        "Authorization: Bearer " + QByteArray(kTokenA) + "\r\n"
+        "Accept: application/json, text/event-stream\r\n"
+        "Content-Type: application/json\r\n"
+        "MCP-Protocol-Version: 2025-06-18\r\n"
+        "Content-Length: " + QByteArray::number(initReqBody.size()) + "\r\n"
+        "Connection: close\r\n"
+        "\r\n" + initReqBody;
+    const QByteArray initResponse = rawHttpExchange(QString("127.0.0.1"), port, initReq);
+    QCOMPARE(httpStatus(initResponse), 200);
+    const QByteArray session = httpHeaderValue(initResponse, "Mcp-Session-Id");
+    QVERIFY(!session.isEmpty());
+    QVERIFY(initResponse.contains("\"protocolVersion\""));
+
+    const QByteArray missingReq =
+        "POST /not-mcp HTTP/1.1\r\n"
+        "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n"
+        "Authorization: Bearer " + QByteArray(kTokenA) + "\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: 2\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "{}";
+    QCOMPARE(httpStatus(rawHttpExchange(QString("127.0.0.1"), port, missingReq)), 404);
+
+    const QByteArray hostAttack =
+        "POST /mcp HTTP/1.1\r\n"
+        "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n"
+        "Host: evil.example\r\n"
+        "Authorization: Bearer " + QByteArray(kTokenA) + "\r\n"
+        "Accept: application/json, text/event-stream\r\n"
+        "Content-Type: application/json\r\n"
+        "MCP-Protocol-Version: 2025-06-18\r\n"
+        "Mcp-Session-Id: " + session + "\r\n"
+        "Content-Length: 2\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "{}";
+    const QByteArray hostResponse = rawHttpExchange(QString("127.0.0.1"), port, hostAttack);
+    QCOMPARE(httpStatus(hostResponse), 403);
+    QVERIFY(hostResponse.contains("Host must be a loopback address"));
+
+    const QByteArray oversizedBody(5000, 'x');
+    const QByteArray oversized =
+        "POST /mcp HTTP/1.1\r\n"
+        "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n"
+        "Authorization: Bearer " + QByteArray(kTokenA) + "\r\n"
+        "Accept: application/json, text/event-stream\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: " + QByteArray::number(oversizedBody.size()) + "\r\n"
+        "Connection: close\r\n"
+        "\r\n" + oversizedBody;
+    QCOMPARE(httpStatus(rawHttpExchange(QString("127.0.0.1"), port, oversized)), 413);
+
+    QVERIFY(writeMcpServerIni(iniPath, port, 262144));
+    McpService::stopListener();
+    QVERIFY(!McpService::isListening());
+    QCOMPARE(McpService::refreshListener(QDir(dir.path())), QString("http://127.0.0.1:%1/mcp").arg(port));
+    QVERIFY(McpService::isListening());
+
+    // 20 KiB exceeds the previous 4 KiB / default 16 KiB caps but fits mcpserver.ini's 262144.
+    const QByteArray largeInit =
+        QByteArray("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{"
+                   "\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
+                   "\"clientInfo\":{\"name\":\"test\",\"version\":\"0\"},\"padding\":\"")
+        + QByteArray(20000, 'a') + "\"}}";
+    QVERIFY(largeInit.size() > 16000);
+    QVERIFY(largeInit.size() < 262144);
+    const QByteArray largeReq =
+        "POST /mcp HTTP/1.1\r\n"
+        "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n"
+        "Authorization: Bearer " + QByteArray(kTokenA) + "\r\n"
+        "Accept: application/json, text/event-stream\r\n"
+        "Content-Type: application/json\r\n"
+        "MCP-Protocol-Version: 2025-06-18\r\n"
+        "Content-Length: " + QByteArray::number(largeInit.size()) + "\r\n"
+        "Connection: close\r\n"
+        "\r\n" + largeInit;
+    const QByteArray largeResponse = rawHttpExchange(QString("127.0.0.1"), port, largeReq);
+    QCOMPARE(httpStatus(largeResponse), 200);
+    QVERIFY(!httpHeaderValue(largeResponse, "Mcp-Session-Id").isEmpty());
+
+    McpService::stopListener();
+    QVERIFY(!McpService::isListening());
 }
 
 QTEST_GUILESS_MAIN(TestMcp)

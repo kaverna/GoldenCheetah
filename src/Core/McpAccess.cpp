@@ -35,6 +35,11 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#elif defined(Q_OS_WIN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 namespace {
@@ -546,26 +551,97 @@ bool writeSnippetBytes(const QString &snippetsCanon, const QString &fileName, co
         return false;
     }
     return true;
-#else
-    const QString target = snippetsCanon + "/" + fileName;
-    QFileInfo info(target);
-    if (info.isSymLink() || (info.exists() && !info.isFile())) {
+#elif defined(Q_OS_WIN)
+    // Open the leaf without following reparse points, then reject if the
+    // handle is still a reparse point/directory. Checking isSymLink() before
+    // QFile::open() leaves a TOCTOU window on Windows.
+    const QString target = QDir::toNativeSeparators(snippetsCanon + QLatin1Char('/') + fileName);
+    const DWORD creation = append ? OPEN_ALWAYS : CREATE_ALWAYS;
+    const DWORD flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
+    HANDLE handle = CreateFileW(reinterpret_cast<LPCWSTR>(target.utf16()),
+                                GENERIC_WRITE,
+                                0,
+                                NULL,
+                                creation,
+                                flags,
+                                NULL);
+    if (handle == INVALID_HANDLE_VALUE) {
         error = QString("invalid path");
         return false;
     }
-    if (append && info.exists()
-        && static_cast<qint64>(info.size()) + static_cast<qint64>(bytes.size()) > kMaxFileBytes) {
-        error = QString("file is larger than 1 MiB");
+
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(handle, &info)
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(handle);
+        error = QString("invalid path");
         return false;
     }
-    QFile file(target);
-    const QIODevice::OpenMode mode = QIODevice::WriteOnly | (append ? QIODevice::Append : QIODevice::Truncate);
-    if (!file.open(mode) || file.write(bytes) != bytes.size() || !file.flush()) {
+
+    wchar_t finalPath[MAX_PATH * 4];
+    const DWORD pathLen = GetFinalPathNameByHandleW(handle, finalPath, MAX_PATH * 4, FILE_NAME_NORMALIZED);
+    if (pathLen == 0 || pathLen >= MAX_PATH * 4) {
+        CloseHandle(handle);
+        error = QString("invalid path");
+        return false;
+    }
+    QString opened = QString::fromWCharArray(finalPath, static_cast<int>(pathLen));
+    if (opened.startsWith(QLatin1String("\\\\?\\UNC\\"), Qt::CaseInsensitive))
+        opened = QLatin1Char('\\') + opened.mid(7);
+    else if (opened.startsWith(QLatin1String("\\\\?\\"), Qt::CaseInsensitive))
+        opened = opened.mid(4);
+    const QString expected = QDir::toNativeSeparators(QDir::cleanPath(snippetsCanon)
+                                                      + QLatin1Char('/') + fileName);
+    if (QDir::toNativeSeparators(QDir::cleanPath(opened)).compare(expected, Qt::CaseInsensitive) != 0) {
+        CloseHandle(handle);
+        error = QString("invalid path");
+        return false;
+    }
+
+    if (append) {
+        LARGE_INTEGER size;
+        if (!GetFileSizeEx(handle, &size)
+            || size.QuadPart < 0
+            || size.QuadPart > kMaxFileBytes
+            || size.QuadPart + static_cast<qint64>(bytes.size()) > kMaxFileBytes) {
+            CloseHandle(handle);
+            error = QString("file is larger than 1 MiB");
+            return false;
+        }
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        if (!SetFilePointerEx(handle, zero, NULL, FILE_END)) {
+            CloseHandle(handle);
+            error = QString("write failed");
+            return false;
+        }
+    }
+
+    const char *data = bytes.constData();
+    qint64 remaining = static_cast<qint64>(bytes.size());
+    while (remaining > 0) {
+        const DWORD chunk = remaining > 0x40000000 ? 0x40000000 : static_cast<DWORD>(remaining);
+        DWORD wrote = 0;
+        if (!WriteFile(handle, data, chunk, &wrote, NULL) || wrote == 0) {
+            CloseHandle(handle);
+            error = QString("write failed");
+            return false;
+        }
+        data += wrote;
+        remaining -= static_cast<qint64>(wrote);
+    }
+    if (!FlushFileBuffers(handle)) {
+        CloseHandle(handle);
         error = QString("write failed");
         return false;
     }
+    CloseHandle(handle);
     QFile::setPermissions(target, QFile::ReadOwner | QFile::WriteOwner);
     return true;
+#else
+    error = QString("write failed");
+    return false;
 #endif
 }
 
